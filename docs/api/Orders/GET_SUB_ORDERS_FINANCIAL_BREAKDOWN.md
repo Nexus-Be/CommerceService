@@ -39,7 +39,8 @@ Không có (Phương thức không yêu cầu body payload).
   "subOrderId": "02000000-0000-0000-0000-000000000001",
   "totalAmount": 1250000.0,
   "sellerReceiveAmount": 1187500.0,
-  "platformFeeAmount": 62500.0
+  "platformFeeAmount": 62500.0,
+  "platformFeePercent": 5.0
 }
 ```
 

@@ -185,6 +185,7 @@ public class OrderFinancialQueryTests : IDisposable
             SystemDiscountAmount = 15000m,
             ShippingFeeAmount = 25000m,
             PlatformFeeAmount = 13500m,
+            PlatformFeePercent = 5m,
             SellerReceiveAmount = 256500m,
             TotalAmount = 280000m,
             IsEscrowSettled = true,
@@ -213,7 +214,13 @@ public class OrderFinancialQueryTests : IDisposable
         breakdown.SystemDiscountAmount.Should().Be(15000m);
         breakdown.ShippingFeeAmount.Should().Be(25000m);
         breakdown.PlatformFeeAmount.Should().Be(13500m);
+        breakdown.PlatformFeePercent.Should().Be(5m);
         breakdown.SellerReceiveAmount.Should().Be(256500m);
+
+        var summaryList = await service.ListSellerSubOrdersAsync(sellerId, 1, 10, null, CancellationToken.None);
+        summaryList.Items.Should().ContainSingle();
+        summaryList.Items[0].PlatformFeeAmount.Should().Be(13500m);
+        summaryList.Items[0].PlatformFeePercent.Should().Be(5m);
         breakdown.IsEscrowSettled.Should().BeTrue();
         breakdown.Status.Should().Be("Completed");
         breakdown.PaymentMethod.Should().Be("Wallet");

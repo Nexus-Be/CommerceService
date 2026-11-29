@@ -199,7 +199,9 @@ public sealed record SubOrderSummaryResponse(
     string? TrackingCode = null,
     string? LabelPrintUrl = null,
     bool ShipmentPendingCreation = false,
-    List<SubOrderItemResponse>? Items = null
+    List<SubOrderItemResponse>? Items = null,
+    decimal PlatformFeeAmount = 0m,
+    decimal? PlatformFeePercent = null
 );
 
 public sealed record ConfirmReceiptResponse(
@@ -265,7 +267,8 @@ public sealed record SubOrderFinancialBreakdownResponse(
     bool IsEscrowSettled,
     string Status,
     string PaymentMethod,
-    DateTimeOffset? CompletedAt
+    DateTimeOffset? CompletedAt,
+    decimal? PlatformFeePercent = null
 );
 
 public sealed record ChangeShippingAddressResponse(

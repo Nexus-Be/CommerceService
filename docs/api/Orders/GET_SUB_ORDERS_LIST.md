@@ -33,7 +33,7 @@ Không có (Phương thức không yêu cầu body payload).
 ## 3. Đầu ra & Hợp đồng DTO thuần (Response Contract - Pure DTO)
 > **LƯU Ý:** CommerceService CHỈ trả về DTO thuần hoặc `PagedData<T>`, KHÔNG bọc qua `ApiResponse<T>`. Vỏ envelope sẽ do Gateway tự động đóng gói tại biên.
 
-- **Tên C# Record:** `PagedData<SubOrderSummaryResponse>`
+- **Tên C# Record:** `PagedData<SubOrderSummaryResponse>` (gồm `platformFeeAmount`, `platformFeePercent` bên cạnh các trường tóm tắt đơn con)
 - **Mã HTTP thành công:** `200 OK`
 - **JSON Response Body mẫu (Pure DTO - camelCase):**
 ```json

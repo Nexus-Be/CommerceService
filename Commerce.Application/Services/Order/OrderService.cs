@@ -2604,7 +2604,9 @@ public sealed class OrderService : IOrderService
                     i.UnitPrice,
                     i.LineTotal,
                     i.UnitPriceAfterDiscount
-                )).ToList()
+                )).ToList(),
+                s.PlatformFeeAmount,
+                s.PlatformFeePercent
             ))
             .ToListAsync(ct);
 
@@ -4141,7 +4143,8 @@ public sealed class OrderService : IOrderService
             so.IsEscrowSettled,
             so.Status.ToString(),
             so.PaymentMethod.ToString(),
-            so.CompletedAt);
+            so.CompletedAt,
+            so.PlatformFeePercent);
     }
 
     public async Task<ChangeShippingAddressResponse> ChangeSubOrderShippingAddressAsync(
@@ -4788,7 +4791,9 @@ public sealed class OrderService : IOrderService
                     i.UnitPrice,
                     i.LineTotal,
                     i.UnitPriceAfterDiscount
-                )).ToList()
+                )).ToList(),
+                s.PlatformFeeAmount,
+                s.PlatformFeePercent
             ))
             .ToListAsync(ct);
 
