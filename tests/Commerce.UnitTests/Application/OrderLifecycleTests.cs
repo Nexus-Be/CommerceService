@@ -727,6 +727,101 @@ public class OrderLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task SellerAcceptSubOrderDirectAsync_ShouldConfirmSubOrderAndCreateShipment_WhenValid()
+    {
+        // Arrange
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Paid);
+
+        var service = CreateOrderService();
+        var request = new SellerAcceptOrderRequest(subOrder.Id, "Direct accept note", PickShiftId: 2);
+
+        // Act
+        var response = await service.SellerAcceptSubOrderDirectAsync(sellerId, subOrder.Id, request, CancellationToken.None);
+
+        // Assert
+        response.Should().NotBeNull();
+        response.Status.Should().Be("Confirmed");
+        response.SubOrderId.Should().Be(subOrder.Id);
+        response.TrackingCode.Should().NotBeNullOrWhiteSpace();
+
+        var updatedSubOrder = await _dbContext.SubOrders.FirstOrDefaultAsync(s => s.Id == subOrder.Id);
+        updatedSubOrder!.Status.Should().Be(SubOrderStatus.Confirmed);
+        updatedSubOrder.SellerAcceptedAt.Should().NotBeNull();
+
+        _mockFulfillmentClient.Verify(f => f.CreateShipmentAsync(It.Is<ShipmentCreationRequest>(r => r.SubOrderId == subOrder.Id && r.PickShiftId == 2), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SellerAcceptSubOrderDirectAsync_ShouldThrowForbidden_WhenUserIsNotSeller()
+    {
+        // Arrange
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var strangerId = Guid.NewGuid();
+        var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Paid);
+
+        var service = CreateOrderService();
+
+        // Act
+        var act = () => service.SellerAcceptSubOrderDirectAsync(strangerId, subOrder.Id, null, CancellationToken.None);
+
+        // Assert
+        await act.Should().ThrowAsync<CommerceDomainException>()
+            .Where(e => e.ErrorCode == "FORBIDDEN");
+    }
+
+    [Fact]
+    public async Task SellerRejectSubOrderDirectAsync_ShouldCancelSubOrderAndReleaseStock_WhenValid()
+    {
+        // Arrange
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Paid);
+
+        var service = CreateOrderService();
+        var request = new SellerRejectOrderRequest(subOrder.Id, CancellationReasonCode.OutOfStock, "Out of stock variant");
+
+        // Act
+        var response = await service.SellerRejectSubOrderDirectAsync(sellerId, subOrder.Id, request, CancellationToken.None);
+
+        // Assert
+        response.Should().NotBeNull();
+        response.Status.Should().Be("Cancelled");
+        response.SubOrderId.Should().Be(subOrder.Id);
+
+        var updatedSubOrder = await _dbContext.SubOrders.FirstOrDefaultAsync(s => s.Id == subOrder.Id);
+        updatedSubOrder!.Status.Should().Be(SubOrderStatus.Cancelled);
+        updatedSubOrder.CancelledAt.Should().NotBeNull();
+
+        _mockFulfillmentClient.Verify(f => f.ReleaseSubOrderStockAsync(order.Id, It.IsAny<List<StockReservationItem>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SellerAcceptOrder_LegacyRoute_ShouldSucceed_WhenPassingSubOrderIdAsOrderId()
+    {
+        // Arrange: Caller passes subOrder.Id as orderId path parameter
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Paid);
+
+        var service = CreateOrderService();
+        var request = new SellerAcceptOrderRequest(subOrder.Id);
+
+        // Act: passing subOrder.Id into orderId parameter
+        var response = await service.SellerAcceptSubOrderAsync(sellerId, subOrder.Id, request, CancellationToken.None);
+
+        // Assert
+        response.Should().NotBeNull();
+        response.Status.Should().Be("Confirmed");
+        response.SubOrderId.Should().Be(subOrder.Id);
+
+        var updatedSubOrder = await _dbContext.SubOrders.FirstOrDefaultAsync(s => s.Id == subOrder.Id);
+        updatedSubOrder!.Status.Should().Be(SubOrderStatus.Confirmed);
+    }
+
+    [Fact]
     public async Task CompleteOrder_ShouldRewardSellerReputation_WhenOrderDelivered()
     {
         // Arrange

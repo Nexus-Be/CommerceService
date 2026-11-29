@@ -37,8 +37,14 @@ public interface IOrderService
     /// <summary>R83: Người bán tiếp nhận đơn hàng con.</summary>
     Task<SellerAcceptOrderResponse> SellerAcceptSubOrderAsync(Guid sellerId, Guid orderId, SellerAcceptOrderRequest request, CancellationToken ct = default);
 
+    /// <summary>R83b: Người bán tiếp nhận đơn hàng con trực tiếp bằng SubOrderId.</summary>
+    Task<SellerAcceptOrderResponse> SellerAcceptSubOrderDirectAsync(Guid sellerId, Guid subOrderId, SellerAcceptOrderRequest? request, CancellationToken ct = default);
+
     /// <summary>R84: Người bán từ chối đơn hàng con.</summary>
     Task SellerRejectSubOrderAsync(Guid sellerId, Guid orderId, SellerRejectOrderRequest request, CancellationToken ct = default);
+
+    /// <summary>R84b: Người bán từ chối đơn hàng con trực tiếp bằng SubOrderId.</summary>
+    Task<SellerRejectOrderResponse> SellerRejectSubOrderDirectAsync(Guid sellerId, Guid subOrderId, SellerRejectOrderRequest? request, CancellationToken ct = default);
 
     /// <summary>Người mua xác nhận đã nhận hàng (SubOrderStatus -> Completed), kích hoạt giải ngân sang ví Seller.</summary>
     Task<ConfirmReceiptResponse> BuyerConfirmSubOrderReceiptAsync(Guid currentUserId, Guid subOrderId, CancellationToken ct = default);

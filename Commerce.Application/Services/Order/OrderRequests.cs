@@ -42,12 +42,12 @@ public sealed record CreateOrderRequest(
     decimal? ExpectedShippingFee = null);
 
 public sealed record SellerAcceptOrderRequest(
-    Guid SubOrderId,
+    Guid SubOrderId = default,
     string? Note = null,
     int? PickShiftId = null);
 
 public sealed record SellerRejectOrderRequest(
-    Guid SubOrderId,
+    Guid SubOrderId = default,
     CancellationReasonCode ReasonCode = CancellationReasonCode.SellerRejected,
     string? ReasonText = null);
 

@@ -186,6 +186,38 @@ public class OrdersController : ControllerBase
         return Ok(subOrder);
     }
 
+    /// <summary>R83b: Người bán tiếp nhận đơn hàng con trực tiếp bằng SubOrderId.</summary>
+    [HttpPost("/api/v1/sub-orders/{subOrderId:guid}/accept")]
+    public async Task<IActionResult> SellerAcceptSubOrderDirect(
+        [FromRoute] Guid subOrderId,
+        [FromBody] SellerAcceptOrderRequest? request,
+        CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var sellerId, out var authError))
+        {
+            return authError;
+        }
+
+        var response = await _orderService.SellerAcceptSubOrderDirectAsync(sellerId, subOrderId, request, ct);
+        return Ok(response);
+    }
+
+    /// <summary>R84b: Người bán từ chối đơn hàng con trực tiếp bằng SubOrderId.</summary>
+    [HttpPost("/api/v1/sub-orders/{subOrderId:guid}/reject")]
+    public async Task<IActionResult> SellerRejectSubOrderDirect(
+        [FromRoute] Guid subOrderId,
+        [FromBody] SellerRejectOrderRequest? request,
+        CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var sellerId, out var authError))
+        {
+            return authError;
+        }
+
+        var response = await _orderService.SellerRejectSubOrderDirectAsync(sellerId, subOrderId, request, ct);
+        return Ok(response);
+    }
+
     /// <summary>R83: Người bán tiếp nhận đơn hàng con (SubOrderStatus to Confirmed).</summary>
     [HttpPost("{orderId:guid}/accept")]
     public async Task<IActionResult> SellerAcceptOrder(
@@ -215,9 +247,10 @@ public class OrdersController : ControllerBase
         }
 
         await _orderService.SellerRejectSubOrderAsync(sellerId, orderId, request, ct);
+        var effectiveSubOrderId = request.SubOrderId != Guid.Empty ? request.SubOrderId : orderId;
         return Ok(new
         {
-            subOrderId = request.SubOrderId,
+            subOrderId = effectiveSubOrderId,
             status = "Cancelled",
             cancellationReason = request.ReasonCode.ToString(),
             rejectedAt = DateTimeOffset.UtcNow
