@@ -10,6 +10,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Commerce.Application.Interfaces;
 using Commerce.Application.Services.Order;
+using Commerce.Application.Services.Order.NotificationNotices;
 using Commerce.Domain.Entities;
 using Commerce.Domain.Enums;
 
@@ -60,6 +61,7 @@ public sealed class PaymentTimeoutWorker : BackgroundService
         var catalogClient = scope.ServiceProvider.GetService<ICatalogClient>();
         var configuration = scope.ServiceProvider.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
         var voucherLifecycleService = scope.ServiceProvider.GetService<Commerce.Application.Services.Discount.IVoucherLifecycleService>();
+        var notificationSettings = scope.ServiceProvider.GetService<INotificationSettings>();
 
         var now = DateTimeOffset.UtcNow;
 
@@ -124,6 +126,7 @@ public sealed class PaymentTimeoutWorker : BackgroundService
                 foreach (var order in expiredOrders)
                 {
                     order.Status = OrderStatus.Cancelled;
+                    OrderPaymentTimeoutNotices.Enqueue(dbContext, notificationSettings, order);
 
                     foreach (var so in order.SubOrders)
                     {
@@ -402,6 +405,128 @@ public sealed class PaymentTimeoutWorker : BackgroundService
             }
         }
 
+        // 3b. Quét đơn hàng thường (SubOrders) đã thanh toán nhưng Seller không duyệt sau 24 giờ
+        var expiredSellerSubOrders = await dbContext.SubOrders
+            .Include(s => s.Items)
+            .Where(s => s.Status == SubOrderStatus.Paid && s.SellerRespondDeadlineAt.HasValue && s.SellerRespondDeadlineAt < now)
+            .OrderBy(s => s.SellerRespondDeadlineAt)
+            .Take(50)
+            .ToListAsync(ct);
+
+        if (expiredSellerSubOrders.Count > 0)
+        {
+            try
+            {
+                foreach (var so in expiredSellerSubOrders)
+                {
+                    so.Status = SubOrderStatus.Cancelled;
+                    so.CancelledAt = now;
+                    so.UpdatedAt = now;
+
+                    var cancellationId = Guid.NewGuid();
+                    dbContext.OrderCancellations.Add(new OrderCancellation
+                    {
+                        Id = cancellationId,
+                        SubOrderId = so.Id,
+                        CancelledBy = null,
+                        ActorRole = OrderActorRole.System,
+                        ReasonCode = CancellationReasonCode.SellerRejected,
+                        ReasonNote = "Seller response deadline expired after 24 hours.",
+                        WasPaid = true,
+                        InventoryReleased = true
+                    });
+
+                    dbContext.OrderStatusHistories.Add(new OrderStatusHistory
+                    {
+                        Id = Guid.NewGuid(),
+                        SubOrderId = so.Id,
+                        FromStatus = SubOrderStatus.Paid,
+                        ToStatus = SubOrderStatus.Cancelled,
+                        ActorRole = OrderActorRole.System,
+                        Reason = "Seller response deadline expired after 24 hours.",
+                        CreatedAt = now
+                    });
+
+                    // Hoàn tiền ví nếu đã thanh toán ví
+                    if (so.PaymentMethod == PaymentMethod.Wallet && walletClient != null)
+                    {
+                        var refund = new OrderRefund
+                        {
+                            Id = Guid.NewGuid(),
+                            SubOrderId = so.Id,
+                            OrderId = so.OrderId,
+                            CancellationId = cancellationId,
+                            RefundType = RefundType.Full,
+                            Amount = so.TotalAmount,
+                            Status = RefundStatus.WalletPending,
+                            ReasonCode = "SELLER_TIMEOUT",
+                            ReasonNote = "Seller response deadline expired after 24 hours.",
+                            ActorRole = OrderActorRole.System,
+                            RequestedBy = null,
+                            RequestedAt = now
+                        };
+                        dbContext.OrderRefunds.Add(refund);
+
+                        try
+                        {
+                            var walletResult = await walletClient.RefundSubOrderPaymentAsync(
+                                so.Id, so.OrderId, so.BuyerId.ToString(), so.TotalAmount, "Seller response deadline expired after 24 hours.", ct);
+                            await RefundOutcome.ApplyAsync(dbContext, refund, walletResult, ct, notificationSettings);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "[PaymentTimeoutWorker] Failed to refund wallet for expired seller SubOrder '{SubOrderId}'.", so.Id);
+                        }
+                    }
+
+                    // Enqueue order-decisions notification (outcome = AcceptanceTimedOut)
+                    OrderDecisionNotices.EnqueueAcceptanceTimedOut(dbContext, notificationSettings, so);
+
+                    // Nhả tồn kho
+                    try
+                    {
+                        var itemsToRelease = so.Items
+                            .Select(i => new StockReservationItem(i.SkuId, i.Quantity, so.SellerId))
+                            .ToList();
+                        await fulfillmentClient.ReleaseSubOrderStockAsync(so.OrderId, itemsToRelease, "SellerAcceptanceTimeout", ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "[PaymentTimeoutWorker] Failed to release warehouse stock for expired seller SubOrder '{SubOrderId}'.", so.Id);
+                    }
+
+                    // Phạt điểm uy tín seller nếu có userClient
+                    if (userClient != null)
+                    {
+                        try
+                        {
+                            await userClient.CreatePenaltyAsync(new UserPenaltyRequest(
+                                UserId: so.SellerId,
+                                TargetRole: "Seller",
+                                ViolationType: "SellerResponseTimeout",
+                                ReferenceType: "SubOrder",
+                                ReferenceId: so.SubOrderNo,
+                                Reason: "Seller response deadline expired after 24 hours.",
+                                CustomScoreDeduction: 5,
+                                PolicyClauseCode: "POLICY-SEC-3.2"
+                            ), ct);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "[PaymentTimeoutWorker] Failed to apply penalty on Seller '{SellerId}' for expired SubOrder '{SubOrderNo}'.", so.SellerId, so.SubOrderNo);
+                        }
+                    }
+                }
+
+                await dbContext.SaveChangesAsync(ct);
+                _logger.LogInformation("[PaymentTimeoutWorker] Auto-cancelled {Count} seller-expired SubOrders in batch.", expiredSellerSubOrders.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PaymentTimeoutWorker] Failed to process seller-expired SubOrders batch.");
+            }
+        }
+
         // 4. Quét và giải phóng các voucher reservations mồ côi quá hạn 16 phút
         if (voucherLifecycleService != null)
         {
@@ -488,6 +613,12 @@ public sealed class PaymentTimeoutWorker : BackgroundService
                         }
                     }
                     so.IsEscrowSettled = autoSettled;
+
+                    OrderCompletionNotices.Enqueue(dbContext, notificationSettings, so);
+                    if (autoSettled && so.PaymentMethod != PaymentMethod.Cod && so.SellerReceiveAmount > 0m)
+                    {
+                        OrderSettlementNotices.Enqueue(dbContext, notificationSettings, so, so.SellerReceiveAmount);
+                    }
 
                     // Thưởng điểm uy tín Seller (+1)
                     if (userClient != null)

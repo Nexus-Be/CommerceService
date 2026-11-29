@@ -1,5 +1,6 @@
 ﻿namespace Commerce.Application.Services.Order;
 
+using Commerce.Application.Services.Order.NotificationNotices;
 using Commerce.Application.Services.Shipment;
 using System;
 using System.Collections.Generic;
@@ -1750,6 +1751,8 @@ public sealed class OrderService : IOrderService
             }
         }
 
+        OrderPaymentTimeoutNotices.Enqueue(_dbContext, _notificationSettings, order);
+
         await _dbContext.SaveChangesAsync(ct);
 
         // Nhả tồn kho tại Fulfillment Service
@@ -1881,7 +1884,7 @@ public sealed class OrderService : IOrderService
             {
                 var walletResult = await _walletClient.RefundSubOrderPaymentAsync(
                     subOrder.Id, subOrder.OrderId, subOrder.BuyerId.ToString(), refundAmount, request.ReasonNote ?? "Buyer cancelled sub-order before seller confirmation.", ct);
-                var refundSucceeded = await RefundOutcome.ApplyAsync(_dbContext, refund, walletResult, ct);
+                var refundSucceeded = await RefundOutcome.ApplyAsync(_dbContext, refund, walletResult, ct, _notificationSettings);
 
                 if (refundSucceeded)
                 {
@@ -1948,6 +1951,8 @@ public sealed class OrderService : IOrderService
                 parentOrder.UpdatedAt = now;
             }
         }
+
+        OrderBuyerCancellationNotices.Enqueue(_dbContext, _notificationSettings, subOrder, request.ReasonNote);
 
         await _dbContext.SaveChangesAsync(ct);
 
@@ -2337,7 +2342,7 @@ public sealed class OrderService : IOrderService
             {
                 var walletResult = await _walletClient.RefundSubOrderPaymentAsync(
                     so.Id, so.OrderId, so.BuyerId.ToString(), so.TotalAmount, request.ReasonText ?? "Shop rejected sub-order after payment.", ct);
-                var refundSucceeded = await RefundOutcome.ApplyAsync(_dbContext, refund, walletResult, ct);
+                var refundSucceeded = await RefundOutcome.ApplyAsync(_dbContext, refund, walletResult, ct, _notificationSettings);
 
                 if (refundSucceeded)
                 {
@@ -2361,6 +2366,8 @@ public sealed class OrderService : IOrderService
 
         // Giải phóng voucher đã giữ chỗ cho sub-order
         await ReleaseVoucherUsagesForSubOrderAsync(so.Id, DateTimeOffset.UtcNow, ct);
+
+        OrderDecisionNotices.EnqueueRejected(_dbContext, _notificationSettings, so, request.ReasonText ?? cancellation.ReasonNote);
 
         await _dbContext.SaveChangesAsync(ct);
 
@@ -2478,6 +2485,12 @@ public sealed class OrderService : IOrderService
         if (parentOrder != null && parentOrder.SubOrders.All(s => s.Id == so.Id || s.Status == SubOrderStatus.Completed || s.Status == SubOrderStatus.Cancelled))
         {
             parentOrder.Status = OrderStatus.Completed;
+        }
+
+        OrderCompletionNotices.Enqueue(_dbContext, _notificationSettings, so);
+        if (settled)
+        {
+            OrderSettlementNotices.Enqueue(_dbContext, _notificationSettings, so, so.SellerReceiveAmount);
         }
 
         await _dbContext.SaveChangesAsync(ct);
@@ -3503,6 +3516,9 @@ public sealed class OrderService : IOrderService
         {
             throw new CommerceDomainException("INVALID_DELIVERY_STATUS", "The provided delivery status is not supported.", 400);
         }
+
+        var sourceVersion = so.StatusHistories.Count;
+        ShipmentEventNotices.Enqueue(_dbContext, _notificationSettings, so, status, request.Note ?? request.Reason, sourceVersion);
 
         await _dbContext.SaveChangesAsync(ct);
         _logger.LogInformation("[OrderService] SubOrder '{SubOrderId}' delivery status updated to '{Status}'.", subOrderId, so.Status);

@@ -264,10 +264,8 @@ public sealed class NotificationOutboxWorker(
     private async Task<Completion> CompleteAsync(IServiceProvider services, AppDbContext db, NotificationOutboxItem item, CancellationToken cancellationToken)
     {
         var subOrder = await db.SubOrders.SingleOrDefaultAsync(s => s.Id == item.SubOrderId, cancellationToken);
-        if (subOrder is null || subOrder.PaidAt is null || subOrder.SellerRespondDeadlineAt is null)
-            return new Completion(null, true, "SUBORDER_NOT_PAID");
-        if (subOrder.Status == SubOrderStatus.Cancelled || subOrder.Status == SubOrderStatus.PendingPayment)
-            return new Completion(null, true, "SUBORDER_NO_LONGER_PAID");
+        if (subOrder is null)
+            return new Completion(null, true, "SUBORDER_NOT_FOUND");
 
         // The shop id is the seller profile id. It is looked up once and kept on the sub-order; the seller's user id is never used in its place.
         var shopId = subOrder.ShopId;
@@ -292,19 +290,36 @@ public sealed class NotificationOutboxWorker(
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        var payload = new
+        if (item.Kind == "order-payments")
         {
-            sourceEventId = item.EventId,
-            orderId = subOrder.Id,            // the sub-order id: it opens the seller's page directly and resolves to the parent order for the buyer
-            shopId = shopId.Value,
-            buyerUserId = subOrder.BuyerId,
-            sellerUserId = subOrder.SellerId,
-            orderNo = subOrder.SubOrderNo,
-            totalAmount = subOrder.TotalAmount,
-            currency = "VND",
-            paidAt = subOrder.PaidAt.Value,
-            sellerAcceptDeadline = subOrder.SellerRespondDeadlineAt.Value
-        };
-        return new Completion(JsonSerializer.Serialize(payload, Json), false, null);
+            if (subOrder.PaidAt is null || subOrder.SellerRespondDeadlineAt is null)
+                return new Completion(null, true, "SUBORDER_NOT_PAID");
+            if (subOrder.Status == SubOrderStatus.Cancelled || subOrder.Status == SubOrderStatus.PendingPayment)
+                return new Completion(null, true, "SUBORDER_NO_LONGER_PAID");
+
+            var payload = new
+            {
+                sourceEventId = item.EventId,
+                orderId = subOrder.Id,            // the sub-order id: it opens the seller's page directly and resolves to the parent order for the buyer
+                shopId = shopId.Value,
+                buyerUserId = subOrder.BuyerId,
+                sellerUserId = subOrder.SellerId,
+                orderNo = subOrder.SubOrderNo,
+                totalAmount = subOrder.TotalAmount,
+                currency = "VND",
+                paidAt = subOrder.PaidAt.Value,
+                sellerAcceptDeadline = subOrder.SellerRespondDeadlineAt.Value
+            };
+            return new Completion(JsonSerializer.Serialize(payload, Json), false, null);
+        }
+
+        // For other kinds that were waiting for shopId: replace placeholder Guid.Empty with resolved shopId
+        if (!string.IsNullOrWhiteSpace(item.PayloadJson))
+        {
+            var updatedPayload = item.PayloadJson.Replace(Guid.Empty.ToString(), shopId.Value.ToString());
+            return new Completion(updatedPayload, false, null);
+        }
+
+        return new Completion(null, true, "NOTIFICATION_KIND_UNSUPPORTED");
     }
 }
