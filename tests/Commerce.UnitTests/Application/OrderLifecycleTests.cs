@@ -242,9 +242,9 @@ public class OrderLifecycleTests : IDisposable
         // Act
         var response = await service.CancelSubOrderAsync(buyerId, subOrder.Id, request, CancellationToken.None);
 
-        // Assert
+        // Assert: refund excludes shipping fee (500,000 - 50,000 - 30,000 - 20,000 = 400,000)
         response.Status.Should().Be(SubOrderStatus.Cancelled.ToString());
-        response.RefundAmount.Should().Be(430000m);
+        response.RefundAmount.Should().Be(400000m);
         response.InventoryReleased.Should().BeTrue();
         response.CarrierShipmentCancelled.Should().BeFalse();
 
@@ -254,14 +254,14 @@ public class OrderLifecycleTests : IDisposable
 
         var refund = await _dbContext.OrderRefunds.FirstOrDefaultAsync(r => r.SubOrderId == subOrder.Id);
         refund.Should().NotBeNull();
-        refund!.Amount.Should().Be(430000m);
+        refund!.Amount.Should().Be(400000m);
         refund.Status.Should().Be(RefundStatus.Completed);
 
         _mockWalletClient.Verify(w => w.RefundSubOrderPaymentAsync(
             subOrder.Id,
             order.Id,
             buyerId.ToString(),
-            430000m,
+            400000m,
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Once);
 
@@ -298,7 +298,7 @@ public class OrderLifecycleTests : IDisposable
 
         // Assert
         response.Status.Should().Be(SubOrderStatus.Cancelled.ToString());
-        response.RefundAmount.Should().Be(subOrder.TotalAmount);
+        response.RefundAmount.Should().Be(subOrder.TotalAmount - subOrder.ShippingFeeAmount);
 
         var updatedSubOrder = await _dbContext.SubOrders.FirstOrDefaultAsync(s => s.Id == subOrder.Id);
         updatedSubOrder!.Status.Should().Be(SubOrderStatus.Cancelled);

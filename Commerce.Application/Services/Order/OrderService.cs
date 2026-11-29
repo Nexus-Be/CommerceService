@@ -1889,6 +1889,11 @@ public sealed class OrderService : IOrderService
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to cancel this sub-order.", 403);
         }
 
+        if (subOrder.Status == SubOrderStatus.PendingPayment && subOrder.PaymentMethod == PaymentMethod.Stripe)
+        {
+            await TrySyncPendingStripeOrderAsync(subOrder.OrderId, ct);
+        }
+
         var canCancel = (subOrder.Status == SubOrderStatus.PendingPayment || subOrder.Status == SubOrderStatus.Paid)
             && !subOrder.SellerAcceptedAt.HasValue
             && string.IsNullOrWhiteSpace(subOrder.TrackingCode);
@@ -1933,10 +1938,11 @@ public sealed class OrderService : IOrderService
             CreatedAt = now
         });
 
+        var refundableItemsAmount = Math.Max(0m, subOrder.TotalAmount - subOrder.ShippingFeeAmount);
         decimal refundAmount = 0m;
-        if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && subOrder.TotalAmount > 0)
+        if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && refundableItemsAmount > 0)
         {
-            refundAmount = subOrder.TotalAmount;
+            refundAmount = refundableItemsAmount;
             var refund = new OrderRefund
             {
                 Id = Guid.NewGuid(),

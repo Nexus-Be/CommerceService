@@ -1414,6 +1414,8 @@ public class OrderCheckoutTests : IDisposable
             SellerId = sellerId,
             Status = SubOrderStatus.Paid,
             PaymentMethod = PaymentMethod.Stripe,
+            ItemsAmount = 120000m,
+            ShippingFeeAmount = 30000m,
             TotalAmount = 150000m,
             PaidAt = DateTimeOffset.UtcNow.AddMinutes(-5),
             ShippingAddress = new ShippingAddressSnapshot("Buyer", "0901234567", "123 Le Loi", "Ben Nghe", "District 1", "Ho Chi Minh"),
@@ -1425,14 +1427,14 @@ public class OrderCheckoutTests : IDisposable
         await _dbContext.SaveChangesAsync();
 
         _mockWalletClient
-            .Setup(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 150000m, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 120000m, It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(WalletRefundResult.Success(Guid.NewGuid(), false));
 
         var service = CreateOrderService();
         var cancelResult = await service.CancelSubOrderAsync(buyerId, subId, new CancelSubOrderRequest(CancellationReasonCode.BuyerChangedMind, "Cancel Stripe order"), CancellationToken.None);
 
         cancelResult.Status.Should().Be("Cancelled");
-        cancelResult.RefundAmount.Should().Be(150000m);
-        _mockWalletClient.Verify(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 150000m, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        cancelResult.RefundAmount.Should().Be(120000m);
+        _mockWalletClient.Verify(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 120000m, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 }
