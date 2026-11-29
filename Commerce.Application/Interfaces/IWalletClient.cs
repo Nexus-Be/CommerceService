@@ -99,6 +99,60 @@ public interface IWalletClient
     /// GET /api/v1/internal/wallets/subsidy-holds/stale
     /// </summary>
     Task<IReadOnlyList<StaleSubsidyHold>?> ListStaleSubsidyHoldsAsync(int olderThanMinutes, int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Initiates a Stripe direct order payment via WalletService: POST /api/v1/wallets/checkout/direct.
+    /// </summary>
+    Task<WalletDirectPaymentResult> InitiateDirectPaymentAsync(
+        Guid orderId,
+        Guid buyerId,
+        decimal amount,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new WalletDirectPaymentResult(false, null, null, "NOT_IMPLEMENTED", "Direct payment is not configured."));
+
+    /// <summary>
+    /// Resumes an existing open Stripe Checkout session for an order: POST /api/v1/wallets/checkout/direct/{orderId}/resume.
+    /// </summary>
+    Task<WalletDirectPaymentResult> ResumeDirectPaymentAsync(
+        Guid orderId,
+        Guid buyerId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new WalletDirectPaymentResult(false, null, null, "NOT_IMPLEMENTED", "Direct payment resume is not configured."));
+
+    /// <summary>
+    /// Queries direct Stripe payment status for an order: GET /api/v1/wallets/checkout/direct/{orderId}.
+    /// </summary>
+    Task<WalletDirectPaymentStatusResult?> GetDirectPaymentStatusAsync(
+        Guid orderId,
+        Guid buyerId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<WalletDirectPaymentStatusResult?>(null);
+
+    /// <summary>
+    /// Expires an unpaid direct Stripe payment session when the order expires or is cancelled: POST /api/v1/internal/wallets/checkout/direct/{orderId}/expire.
+    /// </summary>
+    Task<bool> ExpireDirectPaymentAsync(
+        Guid orderId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+}
+
+public sealed record WalletDirectPaymentResult(
+    bool IsSuccess,
+    string? TransactionId,
+    string? PaymentUrl,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    bool IsTransientFailure = false);
+
+public sealed record WalletDirectPaymentStatusResult(
+    bool Found,
+    string? TransactionId,
+    string? Status,
+    decimal Amount,
+    string? GatewayTransactionNo = null)
+{
+    public bool IsPaid => string.Equals(Status, "Success", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>A subsidy reservation that Wallet still holds long after it was taken.</summary>

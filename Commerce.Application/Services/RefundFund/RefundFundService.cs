@@ -75,8 +75,8 @@ public sealed class RefundFundService
 
         var sub = await _db.SubOrders.AsNoTracking().FirstOrDefaultAsync(item => item.Id == subOrderId, ct)
             ?? throw new CommerceDomainException("SUB_ORDER_NOT_FOUND", "Sub-order not found.", 404);
-        if (sub.PaymentMethod != PaymentMethod.Wallet)
-            throw new CommerceDomainException("REFUND_FUND_WALLET_ONLY", "Only a sub-order paid by wallet can be refunded from the fund.", 409);
+        if (sub.PaymentMethod != PaymentMethod.Wallet && sub.PaymentMethod != PaymentMethod.Stripe)
+            throw new CommerceDomainException("REFUND_FUND_WALLET_ONLY", "Only a sub-order paid online can be refunded from the fund.", 409);
         if (!sub.IsEscrowSettled)
             throw new CommerceDomainException("SUB_ORDER_NOT_PAID_OUT", "The sub-order has not been paid out to the seller; refund it from its escrow instead.", 409);
         if (sub.Status is SubOrderStatus.Refunded or SubOrderStatus.Cancelled or SubOrderStatus.PendingPayment)

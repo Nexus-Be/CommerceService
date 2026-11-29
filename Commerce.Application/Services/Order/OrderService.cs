@@ -24,6 +24,10 @@ using Commerce.Domain.ValueObjects;
 public sealed class OrderService : IOrderService
 {
     public const int DefaultPaymentDeadlineMinutes = 5;
+    public const int StripePaymentDeadlineMinutes = 30;
+
+    private static bool IsPrepaidOnlinePayment(PaymentMethod method) =>
+        method == PaymentMethod.Wallet || method == PaymentMethod.Stripe;
 
     private readonly ICommerceDbContext _dbContext;
     private readonly IWalletClient _walletClient;
@@ -1109,6 +1113,10 @@ public sealed class OrderService : IOrderService
                 });
             }
 
+            var paymentDeadlineMinutes = request.PaymentMethod == PaymentMethod.Stripe
+                ? StripePaymentDeadlineMinutes
+                : DefaultPaymentDeadlineMinutes;
+
             var subOrder = new SubOrder
             {
                 Id = subOrderId,
@@ -1120,7 +1128,7 @@ public sealed class OrderService : IOrderService
                 PaymentMethod = request.PaymentMethod,
                 ShippingAddress = addressSnapshot,
                 ContactPhone = request.ContactPhone,
-                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(DefaultPaymentDeadlineMinutes)
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(paymentDeadlineMinutes)
             };
 
             foreach (var soi in subOrderItems)
@@ -1143,13 +1151,17 @@ public sealed class OrderService : IOrderService
             createdSubOrders.Add(subOrder);
         }
 
+        var orderDeadlineMinutes = request.PaymentMethod == PaymentMethod.Stripe
+            ? StripePaymentDeadlineMinutes
+            : DefaultPaymentDeadlineMinutes;
+
         var order = new Order
         {
             Id = orderId,
             BuyerId = buyerId,
             Status = OrderStatus.PendingPayment,
             TotalAmount = grandTotal,
-            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(DefaultPaymentDeadlineMinutes),
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(orderDeadlineMinutes),
             PaymentAttemptCount = 1
         };
 
@@ -1184,7 +1196,7 @@ public sealed class OrderService : IOrderService
             .SelectMany(so => so.Items.Select(i => new StockReservationItem(i.SkuId, i.Quantity, so.SellerId)))
             .ToList();
 
-        var reserved = await _fulfillmentClient.ReserveStockAsync(orderId, reservationItems, ttlMinutes: DefaultPaymentDeadlineMinutes, ct);
+        var reserved = await _fulfillmentClient.ReserveStockAsync(orderId, reservationItems, ttlMinutes: orderDeadlineMinutes, ct);
         if (!reserved)
         {
             if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)
@@ -1197,7 +1209,7 @@ public sealed class OrderService : IOrderService
         // Platform-funded voucher discounts (protocol V2, wallet payment): the budget must cover them before the buyer pays, one reservation per
         // sub-order. If the budget cannot cover one, nothing is charged and the buyer is asked to re-quote and confirm the new total.
         var heldSubsidySubOrders = new List<SubOrder>();
-        if (request.PaymentMethod == PaymentMethod.Wallet && _settlementService != null)
+        if (IsPrepaidOnlinePayment(request.PaymentMethod) && _settlementService != null)
         {
             try
             {
@@ -1224,6 +1236,7 @@ public sealed class OrderService : IOrderService
         }
 
         bool paid = false;
+        string? paymentUrl = null;
 
         // Tích hợp thanh toán ví theo hợp đồng chuẩn của WalletService
         if (request.PaymentMethod == PaymentMethod.Wallet)
@@ -1295,6 +1308,36 @@ public sealed class OrderService : IOrderService
                     paymentResult?.ErrorCode ?? "PAYMENT_FAILED",
                     paymentResult?.ErrorMessage ?? "Wallet payment failed.",
                     400);
+            }
+        }
+        else if (request.PaymentMethod == PaymentMethod.Stripe)
+        {
+            var directResult = await _walletClient.InitiateDirectPaymentAsync(order.Id, order.BuyerId, order.TotalAmount, ct);
+            if (!directResult.IsSuccess || string.IsNullOrWhiteSpace(directResult.PaymentUrl))
+            {
+                await _fulfillmentClient.ReleaseStockAsync(orderId, CancellationToken.None);
+                await ReleaseHeldSubsidiesAsync(heldSubsidySubOrders, "Order Stripe checkout initiation failed");
+                DiscardUnsavedOrder(order, createdSubOrders, reservedUsageIds);
+                if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)
+                {
+                    await _voucherLifecycleService.ReleaseReservationsAsync(reservedUsageIds, CancellationToken.None);
+                }
+
+                throw new CommerceDomainException(
+                    directResult.ErrorCode ?? "STRIPE_PAYMENT_FAILED",
+                    directResult.ErrorMessage ?? "Unable to initiate Stripe payment.",
+                    directResult.IsTransientFailure ? 503 : 400);
+            }
+
+            paymentUrl = directResult.PaymentUrl;
+            if (!string.IsNullOrWhiteSpace(directResult.TransactionId) &&
+                Guid.TryParse(directResult.TransactionId, out var parsedDirectTxId))
+            {
+                order.WalletTransactionId = parsedDirectTxId;
+                foreach (var so in createdSubOrders)
+                {
+                    so.WalletTransactionId = parsedDirectTxId;
+                }
             }
         }
         else if (request.PaymentMethod == PaymentMethod.Cod)
@@ -1455,13 +1498,23 @@ public sealed class OrderService : IOrderService
                 }
             }
 
+            if (request.PaymentMethod == PaymentMethod.Stripe && !string.IsNullOrWhiteSpace(paymentUrl))
+            {
+                try
+                {
+                    await _walletClient.ExpireDirectPaymentAsync(orderId, CancellationToken.None);
+                }
+                catch (Exception expireEx)
+                {
+                    _logger.LogWarning(expireEx, "Failed to expire Stripe direct payment during compensation for Order '{OrderId}'.", orderId);
+                }
+            }
+
             throw new CommerceDomainException(
                 "ORDER_CREATION_FAILED",
                 "An error occurred while saving the order. All inventory allocations and payments have been safely rolled back.",
                 500);
         }
-
-        string? paymentUrl = null;
 
         return new CreateOrderResponse(
             order.Id,
@@ -1481,6 +1534,8 @@ public sealed class OrderService : IOrderService
 
     public async Task<OrderResponse> GetOrderDetailAsync(Guid currentUserId, Guid orderId, bool isAdminOrStaff, CancellationToken ct = default)
     {
+        // Đồng bộ trạng thái thanh toán Stripe nếu đơn đang PendingPayment trước khi kiểm tra quá hạn
+        await TrySyncPendingStripeOrderAsync(orderId, ct);
         // Passive Guard: Tự động hủy nếu đã quá hạn thanh toán
         await ExpireOrderIfOverdueAsync(orderId, ct);
 
@@ -1713,6 +1768,28 @@ public sealed class OrderService : IOrderService
             return false;
         }
 
+        if (order.SubOrders.Any(so => so.PaymentMethod == PaymentMethod.Cod))
+        {
+            return false;
+        }
+
+        if (order.SubOrders.Any(so => so.PaymentMethod == PaymentMethod.Stripe))
+        {
+            if (await TryMarkDirectStripeOrderPaidAsync(order, ct))
+            {
+                return false;
+            }
+
+            try
+            {
+                await _walletClient.ExpireDirectPaymentAsync(order.Id, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to expire Stripe direct payment for overdue Order '{OrderId}'.", order.Id);
+            }
+        }
+
         var now = DateTimeOffset.UtcNow;
         order.Status = OrderStatus.Cancelled;
 
@@ -1857,7 +1934,7 @@ public sealed class OrderService : IOrderService
         });
 
         decimal refundAmount = 0m;
-        if (wasPaid && subOrder.PaymentMethod == PaymentMethod.Wallet && subOrder.TotalAmount > 0)
+        if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && subOrder.TotalAmount > 0)
         {
             refundAmount = subOrder.TotalAmount;
             var refund = new OrderRefund
@@ -1955,6 +2032,18 @@ public sealed class OrderService : IOrderService
         OrderBuyerCancellationNotices.Enqueue(_dbContext, _notificationSettings, subOrder, request.ReasonNote);
 
         await _dbContext.SaveChangesAsync(ct);
+
+        if (!wasPaid && subOrder.PaymentMethod == PaymentMethod.Stripe && parentOrder?.Status == OrderStatus.Cancelled)
+        {
+            try
+            {
+                await _walletClient.ExpireDirectPaymentAsync(subOrder.OrderId, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to expire Stripe direct payment after cancelling pending Order '{OrderId}'.", subOrder.OrderId);
+            }
+        }
 
         // Hủy bưu tá / vận đơn giao hàng nếu đã tạo tracking
         bool carrierShipmentCancelled = false;
@@ -2314,8 +2403,8 @@ public sealed class OrderService : IOrderService
             }
         }
 
-        // TỰ ĐỘNG HOÀN TIỀN VÍ NẾU ĐƠN CON ĐÃ THANH TOÁN QUA VÍ (BUG-B, US5)
-        if (wasPaid && so.PaymentMethod == PaymentMethod.Wallet)
+        // TỰ ĐỘNG HOÀN TIỀN VÍ NẾU ĐƠN CON ĐÃ THANH TOÁN TRỰC TUYẾN (Ví / Stripe) (BUG-B, US5)
+        if (wasPaid && IsPrepaidOnlinePayment(so.PaymentMethod))
         {
             var refundId = Guid.NewGuid();
             var refund = new OrderRefund
@@ -3019,9 +3108,9 @@ public sealed class OrderService : IOrderService
             throw new CommerceDomainException("REFUND_NOT_ALLOWED", "Only a delivered sub-order can be refunded because of a dispute.", 409);
         }
 
-        if (!so.PaidAt.HasValue || so.PaymentMethod != PaymentMethod.Wallet)
+        if (!so.PaidAt.HasValue || !IsPrepaidOnlinePayment(so.PaymentMethod))
         {
-            return new SubOrderDisputeRefundResponse("ManualProcessingRequired", 0m, null, "The sub-order was not paid from the wallet, so no wallet refund can be made automatically.");
+            return new SubOrderDisputeRefundResponse("ManualProcessingRequired", 0m, null, "The sub-order was not paid online, so no wallet refund can be made automatically.");
         }
 
         // The money already went to the seller: refunding it needs a source of funds that does not exist yet (T30), so a person decides.
@@ -3363,7 +3452,7 @@ public sealed class OrderService : IOrderService
                 }
             }
 
-            if (so.PaidAt.HasValue && so.PaymentMethod == PaymentMethod.Wallet)
+            if (so.PaidAt.HasValue && IsPrepaidOnlinePayment(so.PaymentMethod))
             {
                 var refund = new OrderRefund
                 {
@@ -3471,7 +3560,7 @@ public sealed class OrderService : IOrderService
             };
             _dbContext.OrderCancellations.Add(cancellation);
 
-            if (so.PaidAt.HasValue && so.PaymentMethod == PaymentMethod.Wallet)
+            if (so.PaidAt.HasValue && IsPrepaidOnlinePayment(so.PaymentMethod))
             {
                 var refund = new OrderRefund
                 {
@@ -4057,6 +4146,75 @@ public sealed class OrderService : IOrderService
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to pay for this order.", 403);
         }
 
+        var activeSubOrders = order.SubOrders
+            .Where(so => so.Status != SubOrderStatus.Cancelled)
+            .ToList();
+
+        var paymentMethod = activeSubOrders.FirstOrDefault()?.PaymentMethod
+            ?? order.SubOrders.FirstOrDefault()?.PaymentMethod
+            ?? PaymentMethod.Wallet;
+
+        if (paymentMethod == PaymentMethod.Cod)
+        {
+            throw new CommerceDomainException("INVALID_PAYMENT_METHOD", "COD orders cannot be paid online.");
+        }
+
+        if (paymentMethod == PaymentMethod.Stripe)
+        {
+            if (order.Status == OrderStatus.Paid)
+            {
+                var paidAt = activeSubOrders.Select(so => so.PaidAt).FirstOrDefault(d => d.HasValue)
+                    ?? order.UpdatedAt;
+                return new RepayOrderResponse(order.Id, order.Status.ToString(), order.TotalAmount, paidAt, order.WalletTransactionId);
+            }
+
+            if (order.Status != OrderStatus.PendingPayment)
+            {
+                throw new CommerceDomainException("INVALID_STATUS", "Order is not in pending payment status.");
+            }
+
+            if (await TryMarkDirectStripeOrderPaidAsync(order, ct))
+            {
+                var paidAt = activeSubOrders.Select(so => so.PaidAt).FirstOrDefault(d => d.HasValue)
+                    ?? DateTimeOffset.UtcNow;
+                return new RepayOrderResponse(order.Id, order.Status.ToString(), order.TotalAmount, paidAt, order.WalletTransactionId);
+            }
+
+            if (order.PaymentDeadlineAt <= DateTimeOffset.UtcNow)
+            {
+                throw new CommerceDomainException("ORDER_PAYMENT_DEADLINE_EXPIRED", "Payment deadline for this order has expired.");
+            }
+
+            var resumed = await _walletClient.ResumeDirectPaymentAsync(order.Id, order.BuyerId, ct);
+            if (resumed.IsSuccess && !string.IsNullOrWhiteSpace(resumed.PaymentUrl))
+            {
+                return new RepayOrderResponse(order.Id, order.Status.ToString(), order.TotalAmount, DateTimeOffset.UtcNow, order.WalletTransactionId, resumed.PaymentUrl);
+            }
+
+            var initiated = await _walletClient.InitiateDirectPaymentAsync(order.Id, order.BuyerId, order.TotalAmount, ct);
+            if (!initiated.IsSuccess || string.IsNullOrWhiteSpace(initiated.PaymentUrl))
+            {
+                throw new CommerceDomainException(
+                    initiated.ErrorCode ?? resumed.ErrorCode ?? "STRIPE_PAYMENT_FAILED",
+                    initiated.ErrorMessage ?? resumed.ErrorMessage ?? "Unable to initiate Stripe payment.",
+                    initiated.IsTransientFailure ? 503 : 400);
+            }
+
+            if (!string.IsNullOrWhiteSpace(initiated.TransactionId) &&
+                Guid.TryParse(initiated.TransactionId, out var newDirectTxId) &&
+                order.WalletTransactionId != newDirectTxId)
+            {
+                order.WalletTransactionId = newDirectTxId;
+                foreach (var so in activeSubOrders)
+                {
+                    so.WalletTransactionId = newDirectTxId;
+                }
+                await _dbContext.SaveChangesAsync(ct);
+            }
+
+            return new RepayOrderResponse(order.Id, order.Status.ToString(), order.TotalAmount, DateTimeOffset.UtcNow, order.WalletTransactionId, initiated.PaymentUrl);
+        }
+
         if (order.Status != OrderStatus.PendingPayment)
         {
             throw new CommerceDomainException("INVALID_STATUS", "Order is not in pending payment status.");
@@ -4065,18 +4223,6 @@ public sealed class OrderService : IOrderService
         if (order.PaymentDeadlineAt <= DateTimeOffset.UtcNow)
         {
             throw new CommerceDomainException("ORDER_PAYMENT_DEADLINE_EXPIRED", "Payment deadline for this order has expired.");
-        }
-
-        var activeSubOrders = order.SubOrders
-            .Where(so => so.Status != SubOrderStatus.Cancelled)
-            .ToList();
-
-        var paymentMethod = activeSubOrders.FirstOrDefault()?.PaymentMethod
-            ?? order.SubOrders.FirstOrDefault()?.PaymentMethod
-            ?? PaymentMethod.Wallet;
-        if (paymentMethod != PaymentMethod.Wallet)
-        {
-            throw new CommerceDomainException("INVALID_PAYMENT_METHOD", "COD orders cannot be paid online.");
         }
 
         var paymentResult = await _walletClient.PayOrderAsync(order.Id, order.BuyerId, order.TotalAmount, cancellationToken: ct);
@@ -4093,62 +4239,7 @@ public sealed class OrderService : IOrderService
         }
 
         var now = DateTimeOffset.UtcNow;
-        order.Status = OrderStatus.Paid;
-        order.PaymentAttemptCount++;
-        order.UpdatedAt = now;
-
-        if (!string.IsNullOrWhiteSpace(paymentResult.TransactionId) &&
-            Guid.TryParse(paymentResult.TransactionId, out var parsedTxId))
-        {
-            order.WalletTransactionId = parsedTxId;
-        }
-
-        foreach (var so in activeSubOrders)
-        {
-            var prevStatus = so.Status;
-            so.Status = SubOrderStatus.Paid;
-            so.PaidAt = now;
-            so.SellerRespondDeadlineAt = so.PaidAt.Value.Add(OrderPaidNotices.SellerAnswerWindow);
-            so.UpdatedAt = now;
-            if (order.WalletTransactionId.HasValue)
-            {
-                so.WalletTransactionId = order.WalletTransactionId;
-            }
-
-            OrderPaidNotices.Enqueue(_dbContext, _notificationSettings, so);
-
-            _dbContext.OrderStatusHistories.Add(new OrderStatusHistory
-            {
-                Id = Guid.NewGuid(),
-                SubOrderId = so.Id,
-                FromStatus = prevStatus,
-                ToStatus = SubOrderStatus.Paid,
-                ActorRole = OrderActorRole.Buyer,
-                Reason = "[Paid] Payment received and awaiting seller confirmation.",
-                CreatedAt = now
-            });
-        }
-
-        await _dbContext.SaveChangesAsync(ct);
-
-        // The reservation made when the order was created becomes a use now that the order is paid (as in the create path).
-        if (_voucherLifecycleService != null)
-        {
-            try
-            {
-                await _voucherLifecycleService.CommitOrderVouchersAsync(order.Id, ct);
-            }
-            catch (Exception cvEx)
-            {
-                _logger.LogWarning(cvEx, "Failed to commit voucher redemptions for repaid Order '{OrderId}'.", order.Id);
-            }
-        }
-
-        bool stockCommitted = await _fulfillmentClient.CommitStockAsync(order.Id, ct);
-        if (!stockCommitted)
-        {
-            _logger.LogError("CRITICAL: Order '{OrderId}' was repaid via Wallet, but stock commit failed at Fulfillment Service. Flagged for reconciliation.", order.Id);
-        }
+        await ApplyOrderPaidAsync(order, activeSubOrders, paymentResult.TransactionId, now, ct);
 
         return new RepayOrderResponse(
             order.Id,
@@ -4961,5 +5052,102 @@ public sealed class OrderService : IOrderService
             Amount: refund.Amount,
             Status: refund.Status.ToString(),
             CompletedAt: now);
+    }
+
+    private async Task TrySyncPendingStripeOrderAsync(Guid orderId, CancellationToken ct)
+    {
+        var order = await _dbContext.Orders
+            .Include(o => o.SubOrders)
+            .FirstOrDefaultAsync(o => o.Id == orderId, ct);
+
+        if (order == null || order.Status != OrderStatus.PendingPayment)
+        {
+            return;
+        }
+
+        if (order.SubOrders.Any(so => so.PaymentMethod == PaymentMethod.Stripe))
+        {
+            await TryMarkDirectStripeOrderPaidAsync(order, ct);
+        }
+    }
+
+    private async Task<bool> TryMarkDirectStripeOrderPaidAsync(Order order, CancellationToken ct)
+    {
+        var statusResult = await _walletClient.GetDirectPaymentStatusAsync(order.Id, order.BuyerId, ct);
+        if (statusResult is not { Found: true, IsPaid: true })
+        {
+            return false;
+        }
+
+        var activeSubOrders = order.SubOrders
+            .Where(so => so.Status != SubOrderStatus.Cancelled)
+            .ToList();
+
+        await ApplyOrderPaidAsync(order, activeSubOrders, statusResult.TransactionId, DateTimeOffset.UtcNow, ct);
+        return true;
+    }
+
+    private async Task ApplyOrderPaidAsync(
+        Order order,
+        IReadOnlyList<SubOrder> activeSubOrders,
+        string? transactionId,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        order.Status = OrderStatus.Paid;
+        order.PaymentAttemptCount++;
+        order.UpdatedAt = now;
+
+        if (!string.IsNullOrWhiteSpace(transactionId) &&
+            Guid.TryParse(transactionId, out var parsedTxId))
+        {
+            order.WalletTransactionId = parsedTxId;
+        }
+
+        foreach (var so in activeSubOrders)
+        {
+            var prevStatus = so.Status;
+            so.Status = SubOrderStatus.Paid;
+            so.PaidAt = now;
+            so.SellerRespondDeadlineAt = so.PaidAt.Value.Add(OrderPaidNotices.SellerAnswerWindow);
+            so.UpdatedAt = now;
+            if (order.WalletTransactionId.HasValue)
+            {
+                so.WalletTransactionId = order.WalletTransactionId;
+            }
+
+            OrderPaidNotices.Enqueue(_dbContext, _notificationSettings, so);
+
+            _dbContext.OrderStatusHistories.Add(new OrderStatusHistory
+            {
+                Id = Guid.NewGuid(),
+                SubOrderId = so.Id,
+                FromStatus = prevStatus,
+                ToStatus = SubOrderStatus.Paid,
+                ActorRole = OrderActorRole.Buyer,
+                Reason = "[Paid] Payment received and awaiting seller confirmation.",
+                CreatedAt = now
+            });
+        }
+
+        await _dbContext.SaveChangesAsync(ct);
+
+        if (_voucherLifecycleService != null)
+        {
+            try
+            {
+                await _voucherLifecycleService.CommitOrderVouchersAsync(order.Id, ct);
+            }
+            catch (Exception cvEx)
+            {
+                _logger.LogWarning(cvEx, "Failed to commit voucher redemptions for Order '{OrderId}'.", order.Id);
+            }
+        }
+
+        bool stockCommitted = await _fulfillmentClient.CommitStockAsync(order.Id, ct);
+        if (!stockCommitted)
+        {
+            _logger.LogError("CRITICAL: Order '{OrderId}' was marked Paid, but stock commit failed at Fulfillment Service. Flagged for reconciliation.", order.Id);
+        }
     }
 }

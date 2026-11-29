@@ -106,83 +106,167 @@ public sealed class PaymentTimeoutWorker : BackgroundService
 
         if (expiredOrders.Count > 0)
         {
-            _logger.LogInformation("[PaymentTimeoutWorker] Found {Count} expired pending-payment orders to cancel.", expiredOrders.Count);
-            var orderIds = expiredOrders.Select(o => o.Id).ToList();
-
-            bool stockReleased = false;
-            try
+            var ordersToCancel = new List<Commerce.Domain.Entities.Order>();
+            foreach (var order in expiredOrders)
             {
-                var releaseResult = await fulfillmentClient.BatchReleaseStockAsync(orderIds, ct);
-                stockReleased = releaseResult.IsSuccess;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "[PaymentTimeoutWorker] Outbound stock release failed for {Count} expired orders; setting InventoryReleased = false.", orderIds.Count);
-            }
-
-            try
-            {
-                // 1. Cập nhật trạng thái Order và SubOrder trong bộ nhớ
-                foreach (var order in expiredOrders)
+                if (order.SubOrders.Any(so => so.PaymentMethod == PaymentMethod.Stripe) && walletClient != null)
                 {
-                    order.Status = OrderStatus.Cancelled;
-                    OrderPaymentTimeoutNotices.Enqueue(dbContext, notificationSettings, order);
-
-                    foreach (var so in order.SubOrders)
+                    var directStatus = await walletClient.GetDirectPaymentStatusAsync(order.Id, order.BuyerId, ct);
+                    if (directStatus is { Found: true, IsPaid: true })
                     {
-                        // A sub-order that was already cancelled (for example a COD sub-order the buyer or seller cancelled while the parent
-                        // order stayed pending) already has its cancellation record. Adding a second one violates the unique index and used to
-                        // make the whole batch fail, so one such order stopped every payment timeout.
-                        if (so.Status == SubOrderStatus.Cancelled) continue;
-
-                        so.Status = SubOrderStatus.Cancelled;
-                        so.CancelledAt = now;
-
-                        dbContext.OrderCancellations.Add(new OrderCancellation
+                        order.Status = OrderStatus.Paid;
+                        order.PaymentAttemptCount++;
+                        order.UpdatedAt = now;
+                        if (!string.IsNullOrWhiteSpace(directStatus.TransactionId) &&
+                            Guid.TryParse(directStatus.TransactionId, out var parsedDirectTxId))
                         {
-                            Id = Guid.NewGuid(),
-                            SubOrderId = so.Id,
-                            CancelledBy = null,
-                            ActorRole = OrderActorRole.System,
-                            ReasonCode = CancellationReasonCode.PaymentTimeout,
-                            ReasonNote = "Payment timeout expired after 5 minutes.",
-                            WasPaid = false,
-                            InventoryReleased = stockReleased
-                        });
+                            order.WalletTransactionId = parsedDirectTxId;
+                        }
+
+                        foreach (var so in order.SubOrders.Where(s => s.Status != SubOrderStatus.Cancelled))
+                        {
+                            var prev = so.Status;
+                            so.Status = SubOrderStatus.Paid;
+                            so.PaidAt = now;
+                            so.SellerRespondDeadlineAt = now.Add(OrderPaidNotices.SellerAnswerWindow);
+                            so.UpdatedAt = now;
+                            if (order.WalletTransactionId.HasValue)
+                            {
+                                so.WalletTransactionId = order.WalletTransactionId;
+                            }
+
+                            OrderPaidNotices.Enqueue(dbContext, notificationSettings, so);
+                            dbContext.OrderStatusHistories.Add(new OrderStatusHistory
+                            {
+                                Id = Guid.NewGuid(),
+                                SubOrderId = so.Id,
+                                FromStatus = prev,
+                                ToStatus = SubOrderStatus.Paid,
+                                ActorRole = OrderActorRole.Buyer,
+                                Reason = "[Paid] Stripe payment confirmed during timeout reconciliation.",
+                                CreatedAt = now
+                            });
+                        }
+
+                        await dbContext.SaveChangesAsync(ct);
+
+                        if (voucherLifecycleService != null)
+                        {
+                            try
+                            {
+                                await voucherLifecycleService.CommitOrderVouchersAsync(order.Id, ct);
+                            }
+                            catch (Exception cvEx)
+                            {
+                                _logger.LogWarning(cvEx, "[PaymentTimeoutWorker] Failed to commit vouchers for reconciled Stripe Order '{OrderId}'.", order.Id);
+                            }
+                        }
+
+                        try
+                        {
+                            await fulfillmentClient.CommitStockAsync(order.Id, ct);
+                        }
+                        catch (Exception stockEx)
+                        {
+                            _logger.LogError(stockEx, "[PaymentTimeoutWorker] Failed to commit stock for reconciled Stripe Order '{OrderId}'.", order.Id);
+                        }
+
+                        continue;
+                    }
+
+                    try
+                    {
+                        await walletClient.ExpireDirectPaymentAsync(order.Id, ct);
+                    }
+                    catch (Exception expireEx)
+                    {
+                        _logger.LogWarning(expireEx, "[PaymentTimeoutWorker] Failed to expire Stripe direct payment for Order '{OrderId}'.", order.Id);
                     }
                 }
 
-                // 2. Batch giải phóng voucher đã giữ chỗ cho tất cả các đơn trong đợt quét
-                var usages = await dbContext.DiscountCodeUsages
-                    .Where(u => u.OrderId.HasValue && orderIds.Contains(u.OrderId.Value) && u.Status == DiscountUsageStatus.Reserved)
-                    .ToListAsync(ct);
+                ordersToCancel.Add(order);
+            }
 
-                if (usages.Count > 0)
+            if (ordersToCancel.Count > 0)
+            {
+                _logger.LogInformation("[PaymentTimeoutWorker] Found {Count} expired pending-payment orders to cancel.", ordersToCancel.Count);
+                var orderIds = ordersToCancel.Select(o => o.Id).ToList();
+
+                bool stockReleased = false;
+                try
                 {
-                    var discountCodeIds = usages.Select(u => u.DiscountCodeId).Distinct().ToList();
-                    var discountCodes = await dbContext.DiscountCodes
-                        .Where(d => discountCodeIds.Contains(d.Id))
-                        .ToDictionaryAsync(d => d.Id, ct);
+                    var releaseResult = await fulfillmentClient.BatchReleaseStockAsync(orderIds, ct);
+                    stockReleased = releaseResult.IsSuccess;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[PaymentTimeoutWorker] Outbound stock release failed for {Count} expired orders; setting InventoryReleased = false.", orderIds.Count);
+                }
 
-                    foreach (var usage in usages)
+                try
+                {
+                    // 1. Cập nhật trạng thái Order và SubOrder trong bộ nhớ
+                    foreach (var order in ordersToCancel)
                     {
-                        usage.Status = DiscountUsageStatus.Released;
-                        usage.ReleasedAt = now;
+                        order.Status = OrderStatus.Cancelled;
+                        OrderPaymentTimeoutNotices.Enqueue(dbContext, notificationSettings, order);
 
-                        if (discountCodes.TryGetValue(usage.DiscountCodeId, out var code))
+                        foreach (var so in order.SubOrders)
                         {
-                            code.ReservedCount = Math.Max(0, code.ReservedCount - 1);
+                            // A sub-order that was already cancelled (for example a COD sub-order the buyer or seller cancelled while the parent
+                            // order stayed pending) already has its cancellation record. Adding a second one violates the unique index and used to
+                            // make the whole batch fail, so one such order stopped every payment timeout.
+                            if (so.Status == SubOrderStatus.Cancelled) continue;
+
+                            so.Status = SubOrderStatus.Cancelled;
+                            so.CancelledAt = now;
+
+                            dbContext.OrderCancellations.Add(new OrderCancellation
+                            {
+                                Id = Guid.NewGuid(),
+                                SubOrderId = so.Id,
+                                CancelledBy = null,
+                                ActorRole = OrderActorRole.System,
+                                ReasonCode = CancellationReasonCode.PaymentTimeout,
+                                ReasonNote = "Payment timeout expired after deadline.",
+                                WasPaid = false,
+                                InventoryReleased = stockReleased
+                            });
                         }
                     }
-                }
 
-                // 3. Batch commit toàn bộ thay đổi database bằng 1 lần SaveChangesAsync duy nhất
-                await dbContext.SaveChangesAsync(ct);
-                _logger.LogInformation("[PaymentTimeoutWorker] Successfully processed cancellations for {Count} expired orders (InventoryReleased: {InventoryReleased}).", expiredOrders.Count, stockReleased);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[PaymentTimeoutWorker] Error during batch cancellation of expired orders.");
+                    // 2. Batch giải phóng voucher đã giữ chỗ cho tất cả các đơn trong đợt quét
+                    var usages = await dbContext.DiscountCodeUsages
+                        .Where(u => u.OrderId.HasValue && orderIds.Contains(u.OrderId.Value) && u.Status == DiscountUsageStatus.Reserved)
+                        .ToListAsync(ct);
+
+                    if (usages.Count > 0)
+                    {
+                        var discountCodeIds = usages.Select(u => u.DiscountCodeId).Distinct().ToList();
+                        var discountCodes = await dbContext.DiscountCodes
+                            .Where(d => discountCodeIds.Contains(d.Id))
+                            .ToDictionaryAsync(d => d.Id, ct);
+
+                        foreach (var usage in usages)
+                        {
+                            usage.Status = DiscountUsageStatus.Released;
+                            usage.ReleasedAt = now;
+
+                            if (discountCodes.TryGetValue(usage.DiscountCodeId, out var code))
+                            {
+                                code.ReservedCount = Math.Max(0, code.ReservedCount - 1);
+                            }
+                        }
+                    }
+
+                    // 3. Batch commit toàn bộ thay đổi database bằng 1 lần SaveChangesAsync duy nhất
+                    await dbContext.SaveChangesAsync(ct);
+                    _logger.LogInformation("[PaymentTimeoutWorker] Successfully processed cancellations for {Count} expired orders (InventoryReleased: {InventoryReleased}).", ordersToCancel.Count, stockReleased);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[PaymentTimeoutWorker] Error during batch cancellation of expired orders.");
+                }
             }
         }
 
@@ -447,8 +531,8 @@ public sealed class PaymentTimeoutWorker : BackgroundService
                         CreatedAt = now
                     });
 
-                    // Hoàn tiền ví nếu đã thanh toán ví
-                    if (so.PaymentMethod == PaymentMethod.Wallet && walletClient != null)
+                    // Hoàn tiền ví nếu đã thanh toán trực tuyến (Wallet / Stripe)
+                    if ((so.PaymentMethod == PaymentMethod.Wallet || so.PaymentMethod == PaymentMethod.Stripe) && walletClient != null)
                     {
                         var refund = new OrderRefund
                         {

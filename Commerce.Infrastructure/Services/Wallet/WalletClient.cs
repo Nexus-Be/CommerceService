@@ -617,4 +617,181 @@ public sealed class WalletClient : IWalletClient
         decimal Balance,
         string Currency,
         string Status);
+
+    public async Task<WalletDirectPaymentResult> InitiateDirectPaymentAsync(
+        Guid orderId,
+        Guid buyerId,
+        decimal amount,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var effectiveBuyerId = ResolveEffectiveUserId(buyerId);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/wallets/checkout/direct")
+            {
+                Content = JsonContent.Create(new { orderId = orderId.ToString("D"), amount })
+            };
+            if (effectiveBuyerId != Guid.Empty)
+            {
+                request.Headers.Remove("x-user-id");
+                request.Headers.TryAddWithoutValidation("x-user-id", effectiveBuyerId.ToString("D"));
+            }
+
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var (txId, paymentUrl, _, _, _) = ParseDirectPayload(body);
+                if (string.IsNullOrWhiteSpace(paymentUrl))
+                {
+                    return new WalletDirectPaymentResult(false, txId, null, "INVALID_PAYMENT_URL", "Payment gateway did not return a checkout URL.", false);
+                }
+
+                return new WalletDirectPaymentResult(true, txId, paymentUrl);
+            }
+
+            var statusCode = (int)response.StatusCode;
+            var (errorCode, errorMessage) = ParseProblemDetails(body, statusCode);
+            return new WalletDirectPaymentResult(false, null, null, errorCode, errorMessage, statusCode >= 500 || statusCode == 408 || statusCode == 429);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[REST Wallet Client] Error initiating direct Stripe payment for Order '{OrderId}'.", orderId);
+            return new WalletDirectPaymentResult(false, null, null, "CONNECTION_ERROR", ex.Message, true);
+        }
+    }
+
+    public async Task<WalletDirectPaymentResult> ResumeDirectPaymentAsync(
+        Guid orderId,
+        Guid buyerId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var effectiveBuyerId = ResolveEffectiveUserId(buyerId);
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"api/v1/wallets/checkout/direct/{orderId:D}/resume");
+            if (effectiveBuyerId != Guid.Empty)
+            {
+                request.Headers.Remove("x-user-id");
+                request.Headers.TryAddWithoutValidation("x-user-id", effectiveBuyerId.ToString("D"));
+            }
+
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var (_, paymentUrl, _, _, _) = ParseDirectPayload(body);
+                if (string.IsNullOrWhiteSpace(paymentUrl))
+                {
+                    return new WalletDirectPaymentResult(false, null, null, "INVALID_PAYMENT_URL", "Payment gateway did not return a checkout URL.", false);
+                }
+
+                return new WalletDirectPaymentResult(true, null, paymentUrl);
+            }
+
+            var statusCode = (int)response.StatusCode;
+            var (errorCode, errorMessage) = ParseProblemDetails(body, statusCode);
+            return new WalletDirectPaymentResult(false, null, null, errorCode, errorMessage, statusCode >= 500);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[REST Wallet Client] Error resuming direct Stripe payment for Order '{OrderId}'.", orderId);
+            return new WalletDirectPaymentResult(false, null, null, "CONNECTION_ERROR", ex.Message, true);
+        }
+    }
+
+    public async Task<WalletDirectPaymentStatusResult?> GetDirectPaymentStatusAsync(
+        Guid orderId,
+        Guid buyerId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var effectiveBuyerId = ResolveEffectiveUserId(buyerId);
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"api/v1/wallets/checkout/direct/{orderId:D}");
+            if (effectiveBuyerId != Guid.Empty)
+            {
+                request.Headers.Remove("x-user-id");
+                request.Headers.TryAddWithoutValidation("x-user-id", effectiveBuyerId.ToString("D"));
+            }
+
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return new WalletDirectPaymentStatusResult(false, null, null, 0m);
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("[REST Wallet Client] GetDirectPaymentStatus for Order '{OrderId}' returned {StatusCode}: {Body}", orderId, (int)response.StatusCode, body);
+                return null;
+            }
+
+            var (txId, _, status, amount, gatewayTxNo) = ParseDirectPayload(body);
+            return new WalletDirectPaymentStatusResult(true, txId, status, amount, gatewayTxNo);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[REST Wallet Client] Error querying direct Stripe payment status for Order '{OrderId}'.", orderId);
+            return null;
+        }
+    }
+
+    public async Task<bool> ExpireDirectPaymentAsync(Guid orderId, CancellationToken cancellationToken = default)
+    {
+        var outcome = await PostInternalAsync(
+            $"api/v1/internal/wallets/checkout/direct/{orderId:D}/expire",
+            new { },
+            $"expire direct payment for order '{orderId}'",
+            cancellationToken);
+        return outcome.Success;
+    }
+
+    private static (string? TransactionId, string? PaymentUrl, string? Status, decimal Amount, string? GatewayTransactionNo) ParseDirectPayload(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return (null, null, null, 0m, null);
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+            {
+                root = data;
+            }
+
+            string? ReadStr(string name) =>
+                root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+
+            decimal ReadDec(string name) =>
+                root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number ? prop.GetDecimal() : 0m;
+
+            return (
+                ReadStr("transactionId"),
+                ReadStr("paymentUrl"),
+                ReadStr("status"),
+                ReadDec("amount"),
+                ReadStr("gatewayTransactionNo"));
+        }
+        catch
+        {
+            return (null, null, null, 0m, null);
+        }
+    }
 }

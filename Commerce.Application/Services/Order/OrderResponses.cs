@@ -248,7 +248,8 @@ public sealed record RepayOrderResponse(
     string Status,
     decimal TotalAmount,
     DateTimeOffset PaidAt,
-    Guid? WalletTransactionId
+    Guid? WalletTransactionId,
+    string? PaymentUrl = null
 );
 
 public sealed record OrderRefundResponse(

@@ -17,6 +17,7 @@ using Commerce.Application.Services.Order;
 using Commerce.Domain.Entities;
 using Commerce.Domain.Enums;
 using Commerce.Domain.Exceptions;
+using Commerce.Domain.ValueObjects;
 using Commerce.UnitTests.Common;
 using FluentAssertions;
 using Moq;
@@ -1292,5 +1293,146 @@ public class OrderCheckoutTests : IDisposable
 
         var updatedItem = await _dbContext.CartItems.FirstAsync(i => i.Id == cartItem.Id);
         updatedItem.UnitPriceSnapshot.Should().Be(250000m);
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_WithStripePayment_ShouldInitiateDirectPaymentAndReturnPaymentUrl()
+    {
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var skuId = Guid.NewGuid();
+        var prodId = Guid.NewGuid();
+
+        var cart = new Cart { Id = Guid.NewGuid(), BuyerId = buyerId, Status = CartStatus.Active, ItemCount = 1, SubtotalAmount = 200000m };
+        var cartItem = new CartItem { Id = Guid.NewGuid(), CartId = cart.Id, ProductId = prodId, SkuId = skuId, SellerId = sellerId, ProductNameSnapshot = "Stripe Item", Quantity = 2, UnitPriceSnapshot = 100000m };
+        cart.Items.Add(cartItem);
+        _dbContext.Carts.Add(cart);
+        await _dbContext.SaveChangesAsync();
+
+        _mockCatalogClient
+            .Setup(c => c.GetSkuBatchDetailsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, CatalogProductCheckResult>
+            {
+                [skuId] = new(skuId, prodId, sellerId, "Stripe Item", 100000m, true, 50)
+            });
+
+        var directTxId = Guid.NewGuid().ToString("D");
+        _mockWalletClient
+            .Setup(w => w.InitiateDirectPaymentAsync(It.IsAny<Guid>(), buyerId, 230000m, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WalletDirectPaymentResult(true, directTxId, "https://checkout.stripe.com/c/pay/cs_test_stripe_order"));
+
+        var service = CreateOrderService();
+        var quote = await service.QuoteCheckoutAsync(
+            buyerId,
+            PlatformFeeQuoteRequest(cartItem.Id) with { PaymentMethod = PaymentMethod.Stripe },
+            CancellationToken.None);
+
+        var created = await service.CreateOrderAsync(
+            buyerId,
+            WalletCreateRequest(quote.QuoteId) with { PaymentMethod = PaymentMethod.Stripe },
+            CancellationToken.None);
+
+        created.Status.Should().Be("PendingPayment");
+        created.PaymentUrl.Should().Be("https://checkout.stripe.com/c/pay/cs_test_stripe_order");
+        created.PaymentDeadlineAt.Should().BeCloseTo(DateTimeOffset.UtcNow.AddMinutes(OrderService.StripePaymentDeadlineMinutes), TimeSpan.FromMinutes(1));
+        _mockWalletClient.Verify(w => w.PayOrderAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockWalletClient.Verify(w => w.InitiateDirectPaymentAsync(created.OrderId, buyerId, 230000m, It.IsAny<CancellationToken>()), Times.Once);
+        _mockFulfillmentClient.Verify(f => f.ReserveStockAsync(created.OrderId, It.IsAny<List<StockReservationItem>>(), OrderService.StripePaymentDeadlineMinutes, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RepayOrderAsync_WithStripePayment_WhenWalletAlreadyPaid_ShouldMarkOrderPaidAndCommitStock()
+    {
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var subId = Guid.NewGuid();
+        var directTxId = Guid.NewGuid();
+
+        var order = new Order
+        {
+            Id = orderId,
+            BuyerId = buyerId,
+            Status = OrderStatus.PendingPayment,
+            TotalAmount = 230000m,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(20)
+        };
+        order.SubOrders.Add(new SubOrder
+        {
+            Id = subId,
+            SubOrderNo = "SUB-STRIPE-01",
+            OrderId = orderId,
+            BuyerId = buyerId,
+            SellerId = sellerId,
+            Status = SubOrderStatus.PendingPayment,
+            PaymentMethod = PaymentMethod.Stripe,
+            TotalAmount = 230000m,
+            ShippingAddress = new ShippingAddressSnapshot("Buyer", "0901234567", "123 Le Loi", "Ben Nghe", "District 1", "Ho Chi Minh"),
+            ContactPhone = "0901234567",
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(20)
+        });
+        _dbContext.Orders.Add(order);
+        await _dbContext.SaveChangesAsync();
+
+        _mockWalletClient
+            .Setup(w => w.GetDirectPaymentStatusAsync(orderId, buyerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WalletDirectPaymentStatusResult(true, directTxId.ToString("D"), "Success", 230000m, "pi_test_123"));
+
+        var service = CreateOrderService();
+        var response = await service.RepayOrderAsync(buyerId, orderId, CancellationToken.None);
+
+        response.Status.Should().Be("Paid");
+        response.PaymentUrl.Should().BeNull();
+        response.WalletTransactionId.Should().Be(directTxId);
+        order.Status.Should().Be(OrderStatus.Paid);
+        order.SubOrders.First().Status.Should().Be(SubOrderStatus.Paid);
+        _mockFulfillmentClient.Verify(f => f.CommitStockAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CancelSubOrderAsync_ShouldRefundToWallet_WhenPaidViaStripe()
+    {
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var subId = Guid.NewGuid();
+
+        var order = new Order
+        {
+            Id = orderId,
+            BuyerId = buyerId,
+            Status = OrderStatus.Paid,
+            TotalAmount = 150000m,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(20)
+        };
+        var subOrder = new SubOrder
+        {
+            Id = subId,
+            SubOrderNo = "SUB-STRIPE-CANCEL",
+            OrderId = orderId,
+            BuyerId = buyerId,
+            SellerId = sellerId,
+            Status = SubOrderStatus.Paid,
+            PaymentMethod = PaymentMethod.Stripe,
+            TotalAmount = 150000m,
+            PaidAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            ShippingAddress = new ShippingAddressSnapshot("Buyer", "0901234567", "123 Le Loi", "Ben Nghe", "District 1", "Ho Chi Minh"),
+            ContactPhone = "0901234567",
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(20)
+        };
+        order.SubOrders.Add(subOrder);
+        _dbContext.Orders.Add(order);
+        await _dbContext.SaveChangesAsync();
+
+        _mockWalletClient
+            .Setup(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 150000m, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(WalletRefundResult.Success(Guid.NewGuid(), false));
+
+        var service = CreateOrderService();
+        var cancelResult = await service.CancelSubOrderAsync(buyerId, subId, new CancelSubOrderRequest(CancellationReasonCode.BuyerChangedMind, "Cancel Stripe order"), CancellationToken.None);
+
+        cancelResult.Status.Should().Be("Cancelled");
+        cancelResult.RefundAmount.Should().Be(150000m);
+        _mockWalletClient.Verify(w => w.RefundSubOrderPaymentAsync(subId, orderId, buyerId.ToString(), 150000m, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 }
