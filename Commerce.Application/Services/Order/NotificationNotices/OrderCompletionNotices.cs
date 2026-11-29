@@ -1,0 +1,69 @@
+namespace Commerce.Application.Services.Order.NotificationNotices;
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using Commerce.Application.Interfaces;
+using Commerce.Domain.Entities;
+using Commerce.Domain.Enums;
+
+/// <summary>
+/// Enqueues "order-completions" notifications when a sub-order transitions to Completed.
+/// </summary>
+public static class OrderCompletionNotices
+{
+    public const string Kind = "order-completions";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public static void Enqueue(ICommerceDbContext db, INotificationSettings? settings, SubOrder subOrder)
+    {
+        if (settings is not { Enabled: true })
+            return;
+
+        var eventId = NotificationEventIdGenerator.Generate(Kind, subOrder.Id, "completed");
+        if (db.NotificationOutbox.Local.Any(x => x.EventId == eventId))
+            return;
+
+        var now = DateTimeOffset.UtcNow;
+        var shopId = subOrder.ShopId;
+        var isAwaitingData = !shopId.HasValue || shopId.Value == Guid.Empty;
+
+        var payload = new
+        {
+            sourceEventId = eventId,
+            orderId = subOrder.Id,
+            shopId = shopId ?? Guid.Empty,
+            shipmentId = (Guid?)subOrder.Id,
+            buyerUserId = subOrder.BuyerId,
+            sellerUserId = subOrder.SellerId,
+            orderKind = "Regular",
+            orderNo = subOrder.SubOrderNo,
+            orderStatus = "Completed",
+            shipmentStatus = "Delivered",
+            paidAt = subOrder.PaidAt ?? now,
+            deliveredAt = subOrder.DeliveredAt ?? now,
+            completedAt = subOrder.CompletedAt ?? now
+        };
+
+        var payloadJson = JsonSerializer.Serialize(payload, Json);
+
+        db.NotificationOutbox.Add(new NotificationOutboxItem
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            Kind = Kind,
+            SubOrderId = subOrder.Id,
+            SellerUserId = subOrder.SellerId,
+            PayloadJson = payloadJson,
+            Status = isAwaitingData ? NotificationOutboxStatus.AwaitingData : NotificationOutboxStatus.Pending,
+            NextRetryAt = now,
+            GiveUpAt = now.AddHours(24),
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+    }
+}

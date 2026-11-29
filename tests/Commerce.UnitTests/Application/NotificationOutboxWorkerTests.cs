@@ -386,4 +386,49 @@ public sealed class NotificationOutboxWorkerTests : IAsyncLifetime
         NotificationOutboxWorker.Backoff(1).Should().Be(TimeSpan.FromSeconds(15));
         NotificationOutboxWorker.Backoff(30).Should().Be(TimeSpan.FromMinutes(15));
     }
+
+    [Theory]
+    [InlineData("order-decisions")]
+    [InlineData("order-payment-timeouts")]
+    [InlineData("order-buyer-cancellations")]
+    [InlineData("shipment-events")]
+    [InlineData("order-refunds")]
+    [InlineData("order-completions")]
+    [InlineData("order-settlements")]
+    public async Task NotificationOutboxWorker_SendsNewKinds_WithCorrectHeadersAndPath(string kind)
+    {
+        var services = new ServiceCollection();
+        var clientFactory = new FakeNotification();
+        var options = new CommerceNotificationOptions(true, "http://notification", CommerceNotificationOptions.DefaultServiceUserId);
+
+        var item = new NotificationOutboxItem
+        {
+            Id = Guid.NewGuid(),
+            EventId = Guid.NewGuid(),
+            Kind = kind,
+            SubOrderId = Guid.NewGuid(),
+            SellerUserId = Guid.NewGuid(),
+            PayloadJson = "{\"test\":true}",
+            Status = NotificationOutboxStatus.Pending,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+
+        var worker = new NotificationOutboxWorker(
+            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            clientFactory, options, new Clock(T0), NullLogger<NotificationOutboxWorker>.Instance);
+
+        var method = typeof(NotificationOutboxWorker).GetMethod("SendAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var task = (Task<NotificationOutboxWorker.Attempt>)method.Invoke(worker, new object[] { item, CancellationToken.None })!;
+        var attempt = await task;
+
+        attempt.Outcome.Should().Be(NotificationOutboxWorker.Outcome.Accepted);
+        clientFactory.Requests.Should().ContainSingle();
+        var req = clientFactory.Requests[0];
+        req.Path.Should().Be($"/api/v1/notifications/{kind}");
+        req.UserId.Should().Be(CommerceNotificationOptions.DefaultServiceUserId.ToString());
+        req.Roles.Should().Be("service");
+        req.Caller.Should().Be("commerce-service");
+        req.Body.Should().Be("{\"test\":true}");
+    }
 }

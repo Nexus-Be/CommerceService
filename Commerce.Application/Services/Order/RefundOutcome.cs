@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Commerce.Application.Interfaces;
+using Commerce.Application.Services.Order.NotificationNotices;
 using Commerce.Domain.Entities;
 using Commerce.Domain.Enums;
 
@@ -22,7 +23,12 @@ public static class RefundOutcome
     /// already made for this very refund, the credit. Returns false when it did not answer, and when the transaction it returned
     /// already belongs to a different refund of the same order: then this refund moved no money and is not marked as refunded.
     /// </summary>
-    public static async Task<bool> ApplyAsync(ICommerceDbContext db, OrderRefund refund, WalletRefundResult result, CancellationToken cancellationToken)
+    public static async Task<bool> ApplyAsync(
+        ICommerceDbContext db,
+        OrderRefund refund,
+        WalletRefundResult result,
+        CancellationToken cancellationToken,
+        INotificationSettings? settings = null)
     {
         if (!result.Succeeded) return false;
 
@@ -43,6 +49,16 @@ public static class RefundOutcome
         refund.CompletedAt = DateTimeOffset.UtcNow;
         refund.RefundTransactionId = result.TransactionId;
         refund.FailureCode = null;
+
+        if (settings is { Enabled: true } && refund.SubOrderId.HasValue)
+        {
+            var subOrder = await db.SubOrders.FirstOrDefaultAsync(s => s.Id == refund.SubOrderId.Value, cancellationToken);
+            if (subOrder != null)
+            {
+                OrderRefundNotices.Enqueue(db, settings, subOrder, refund);
+            }
+        }
+
         return true;
     }
 }
