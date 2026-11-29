@@ -94,6 +94,6 @@ public sealed class CheckoutWarehouseTests : IDisposable
 
         var quote = await NewOrderService().QuoteCheckoutAsync(_buyer, request, CancellationToken.None);
 
-        quote.GrandTotal.Should().Be(130000m); // 100,000 goods + the 30,000 default rate
+        quote.GrandTotal.Should().Be(131000m); // 100,000 goods + the 31,000 default rate
     }
 }

@@ -675,6 +675,80 @@ public class AuctionOrderServiceTests
     }
 
     [Fact]
+    public async Task SubmitShippingAsync_WhenCarrierCalculationFails_FallsBackToDefault31k()
+    {
+        // Arrange
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var skuId = Guid.NewGuid();
+
+        var auctionOrder = new AuctionOrder
+        {
+            Id = orderId,
+            OrderNo = "AO-20261111-00099",
+            AuctionId = Guid.NewGuid(),
+            BuyerId = buyerId,
+            SellerId = sellerId,
+            WinningBidId = Guid.NewGuid(),
+            ProductId = productId,
+            SkuId = skuId,
+            ProductNameSnapshot = "Rare Painting",
+            WinningAmount = 1000000m,
+            DepositAmount = 0m,
+            RemainingAmount = 1000000m,
+            SellerReceiveAmount = 950000m,
+            PlatformFeeAmount = 50000m,
+            Status = SubOrderStatus.PendingPayment,
+            PaymentMethod = PaymentMethod.Wallet,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddHours(20)
+        };
+        _dbContext.AuctionOrders.Add(auctionOrder);
+        await _dbContext.SaveChangesAsync();
+
+        _catalogClientMock
+            .Setup(c => c.GetSkuDetailsAsync(skuId, default))
+            .ReturnsAsync(new CatalogProductCheckResult(
+                skuId,
+                productId,
+                sellerId,
+                "Rare Painting",
+                1000000m,
+                true,
+                StockQuantity: 1,
+                ErrorReason: null,
+                WeightGrams: 500));
+
+        _fulfillmentClientMock
+            .Setup(f => f.CalculateShopShippingFeeAsync(It.IsAny<ShopShippingQuoteRequest>(), default))
+            .ThrowsAsync(new HttpRequestException("Carrier timeout"));
+
+        var request = new SubmitAuctionShippingRequest(
+            ShippingAddress: new ShippingAddressDto(
+                FullName: "Nguyen Van A",
+                PhoneNumber: "0901234567",
+                AddressLine: "123 Le Loi",
+                ProvinceName: "Ho Chi Minh",
+                DistrictName: "District 1",
+                WardName: "Ben Nghe",
+                GhnDistrictId: 1442,
+                GhnWardCode: "20101",
+                ProvinceId: 202
+            ),
+            ContactPhone: "0901234567"
+        );
+
+        // Act
+        var response = await _service.SubmitShippingAsync(orderId, buyerId, request);
+
+        // Assert: fallback to 31,000 VND
+        response.Should().NotBeNull();
+        response.ShippingFeeAmount.Should().Be(31000m);
+        response.TotalAmount.Should().Be(1031000m); // 1,000,000 + 31,000
+    }
+
+    [Fact]
     public async Task SubmitShippingAsync_WithDeposit_CalculatesFeeAndTotalAmountFromRemainingAmount()
     {
         // Arrange

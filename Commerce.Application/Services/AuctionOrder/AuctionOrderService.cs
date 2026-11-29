@@ -359,7 +359,16 @@ public class AuctionOrderService : IAuctionOrderService
             }
         );
 
-        var shippingFee = await _fulfillmentClient.CalculateShopShippingFeeAsync(quoteRequest, cancellationToken);
+        decimal shippingFee = 31000m;
+        try
+        {
+            shippingFee = await _fulfillmentClient.CalculateShopShippingFeeAsync(quoteRequest, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[AuctionOrder] Failed to calculate dynamic carrier shipping fee for AuctionOrder '{OrderId}'. Falling back to default rate of 31,000 VND.", auctionOrder.Id);
+            shippingFee = 31000m;
+        }
 
         auctionOrder.ShippingAddress = JsonSerializer.Serialize(resolvedShippingAddress, JsonOptions);
         auctionOrder.ContactPhone = resolvedPhone;

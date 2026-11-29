@@ -161,11 +161,11 @@ public class ExternalClientFaultTests : IDisposable
         // Act
         var quoteResponse = await orderService.QuoteCheckoutAsync(buyerId, quoteRequest, CancellationToken.None);
 
-        // Assert: Không crash, fallback về cước chuẩn 30,000 VND
+        // Assert: Không crash, fallback về cước chuẩn 31,000 VND
         quoteResponse.Should().NotBeNull();
         quoteResponse.Shops.Should().HaveCount(1);
-        quoteResponse.Shops[0].ShippingFeeAmount.Should().Be(30000m);
-        quoteResponse.GrandTotal.Should().Be(130000m); // 100,000 + 30,000
+        quoteResponse.Shops[0].ShippingFeeAmount.Should().Be(31000m);
+        quoteResponse.GrandTotal.Should().Be(131000m); // 100,000 + 31,000
     }
 
     // =========================================================================

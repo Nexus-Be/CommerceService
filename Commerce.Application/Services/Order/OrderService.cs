@@ -406,7 +406,7 @@ public sealed class OrderService : IOrderService
             decimal itemsAmount = shopItems.Sum(i => i.LineTotal);
 
             // Tính cước GHN động theo từng Shop qua Fulfillment Service chuẩn hóa theo kích thước thật (CHK-01 / T027 / 034)
-            decimal shippingFeeAmount = 30000m;
+            decimal shippingFeeAmount = 31000m;
             var quoteItems = shopItems.Select(i =>
             {
                 int unitChargeableWeight = 200;
@@ -437,8 +437,8 @@ public sealed class OrderService : IOrderService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to calculate dynamic carrier shipping fee for Shop '{SellerId}'. Falling back to default rate.", sellerId);
-                shippingFeeAmount = 30000m;
+                _logger.LogWarning(ex, "Failed to calculate dynamic carrier shipping fee for Shop '{SellerId}'. Falling back to default rate of 31,000 VND.", sellerId);
+                shippingFeeAmount = 31000m;
             }
 
             sellerItemsAmounts[sellerId] = itemsAmount;
@@ -633,7 +633,7 @@ public sealed class OrderService : IOrderService
                 Math.Max(100, i.Quantity * 200)
             )).ToList();
 
-            decimal shippingFeeAmount = 30000m;
+            decimal shippingFeeAmount = 31000m;
             try
             {
                 var shippingQuoteRequest = new ShopShippingQuoteRequest(
@@ -649,8 +649,8 @@ public sealed class OrderService : IOrderService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to recalculate carrier shipping fee for Shop '{SellerId}'. Falling back to default rate.", shop.SellerId);
-                shippingFeeAmount = 30000m;
+                _logger.LogWarning(ex, "Failed to recalculate carrier shipping fee for Shop '{SellerId}'. Falling back to default rate of 31,000 VND.", shop.SellerId);
+                shippingFeeAmount = 31000m;
             }
 
             decimal netSeller = Math.Max(0m, shop.ItemsAmount - shop.ProductDiscountAmount - shop.ShopDiscountAmount);
