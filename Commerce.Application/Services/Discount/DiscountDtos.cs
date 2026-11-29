@@ -159,5 +159,10 @@ public sealed record BuyerAvailableVoucherDto(
     DateTimeOffset? EndsAt,
     bool IsEligible,
     string? IneligibleReason,
-    decimal EstimatedDiscountAmount
+    decimal EstimatedDiscountAmount,
+    string? IneligibleCode = null,
+    int? MaxUsesPerUser = null,
+    int UsedByUserCount = 0,
+    int? MaxUsesTotal = null,
+    int? RemainingUses = null
 );

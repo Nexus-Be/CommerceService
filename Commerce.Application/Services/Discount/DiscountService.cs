@@ -469,16 +469,23 @@ public sealed class DiscountService : IDiscountService
         {
             bool isEligible = true;
             string? ineligibleReason = null;
+            string? ineligibleCode = null;
             decimal estimatedDiscount = 0m;
+            var usedCount = userUsageByVoucher.TryGetValue(v.Id, out var uCount) ? uCount : 0;
+            int? remainingUses = v.MaxUsesTotal.HasValue
+                ? Math.Max(0, v.MaxUsesTotal.Value - (v.UsedCount + v.ReservedCount))
+                : null;
 
             if (v.MaxUsesTotal.HasValue && (v.UsedCount + v.ReservedCount) >= v.MaxUsesTotal.Value)
             {
                 isEligible = false;
+                ineligibleCode = "USAGE_LIMIT_REACHED";
                 ineligibleReason = "Voucher has reached its total usage limit.";
             }
-            else if (v.MaxUsesPerUser.HasValue && userUsageByVoucher.TryGetValue(v.Id, out var usedCount) && usedCount >= v.MaxUsesPerUser.Value)
+            else if (v.MaxUsesPerUser.HasValue && usedCount >= v.MaxUsesPerUser.Value)
             {
                 isEligible = false;
+                ineligibleCode = "USER_LIMIT_REACHED";
                 ineligibleReason = "You have reached the usage limit for this voucher.";
             }
             else if (cartItems.Count > 0)
@@ -500,6 +507,10 @@ public sealed class DiscountService : IDiscountService
                 else
                 {
                     isEligible = false;
+                    if (evalRes.RejectedReasons != null && evalRes.RejectedReasons.TryGetValue(v.Code, out var reasonCode))
+                    {
+                        ineligibleCode = reasonCode;
+                    }
                     ineligibleReason = evalRes.Warnings.FirstOrDefault() ?? "Minimum order amount not met.";
                 }
             }
@@ -518,7 +529,12 @@ public sealed class DiscountService : IDiscountService
                 v.EndsAt,
                 isEligible,
                 ineligibleReason,
-                estimatedDiscount
+                estimatedDiscount,
+                ineligibleCode,
+                v.MaxUsesPerUser,
+                usedCount,
+                v.MaxUsesTotal,
+                remainingUses
             ));
         }
 

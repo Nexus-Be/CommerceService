@@ -566,6 +566,9 @@ public class DiscountServiceTests
         var item = page.Items.Should().ContainSingle(x => x.Code == "ONCE_ONLY").Subject;
         item.IsEligible.Should().BeFalse();
         item.IneligibleReason.Should().Be("You have reached the usage limit for this voucher.");
+        item.IneligibleCode.Should().Be("USER_LIMIT_REACHED");
+        item.MaxUsesPerUser.Should().Be(1);
+        item.UsedByUserCount.Should().Be(1);
         item.EstimatedDiscountAmount.Should().Be(0m);
     }
 
