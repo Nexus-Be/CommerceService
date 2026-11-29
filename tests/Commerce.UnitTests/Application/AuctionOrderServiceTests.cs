@@ -1778,6 +1778,45 @@ public class AuctionOrderServiceTests
     }
 
     [Fact]
+    public async Task SellerAuctionOrders_PreservePaymentTimeoutAcrossWinnerReplacement()
+    {
+        var seller = Guid.NewGuid();
+        var auctionId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var failed = Order(seller, auctionId, SubOrderStatus.Cancelled);
+        var replacement = Order(seller, auctionId, SubOrderStatus.Paid);
+        replacement.PaidAt = now;
+        replacement.OrderSource = AuctionOrderSource.SecondChance;
+        failed.CancelledAt = now.AddMinutes(-20);
+        _dbContext.AuctionOrders.AddRange(failed, replacement,
+            Order(seller, Guid.NewGuid(), SubOrderStatus.Cancelled),
+            Order(Guid.NewGuid(), auctionId, SubOrderStatus.Paid));
+        _dbContext.OrderCancellations.Add(new OrderCancellation
+        {
+            Id = Guid.NewGuid(), AuctionOrderId = failed.Id, ActorRole = OrderActorRole.System,
+            ReasonCode = CancellationReasonCode.PaymentTimeout
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.ListSellerOrdersAsync(seller, 1, 1, status: SubOrderStatus.Cancelled, auctionId: auctionId);
+
+        result.TotalCount.Should().Be(1);
+        var previous = result.Items.Should().ContainSingle().Subject;
+        previous.PaymentFailed.Should().BeTrue();
+        previous.CancellationReason.Should().Be(nameof(CancellationReasonCode.PaymentTimeout));
+        previous.WinningBidId.Should().Be(failed.WinningBidId);
+        previous.CancelledAt.Should().Be(failed.CancelledAt);
+
+        AuctionOrder Order(Guid owner, Guid auction, SubOrderStatus status) => new()
+        {
+            Id = Guid.NewGuid(), OrderNo = Guid.NewGuid().ToString("N"), AuctionId = auction,
+            BuyerId = Guid.NewGuid(), SellerId = owner, WinningBidId = Guid.NewGuid(), ProductId = Guid.NewGuid(),
+            ProductNameSnapshot = "Đồng hồ", WinningAmount = 100_000m, SellerReceiveAmount = 95_000m,
+            PlatformFeeAmount = 5_000m, Status = status, PaymentMethod = PaymentMethod.Wallet, PaymentDeadlineAt = now
+        };
+    }
+
+    [Fact]
     public async Task ListBuyerOrdersAsync_FiltersByBuyerIdAndAppliesPagination()
     {
         // Arrange

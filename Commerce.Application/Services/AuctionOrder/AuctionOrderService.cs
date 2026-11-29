@@ -924,23 +924,34 @@ public class AuctionOrderService : IAuctionOrderService
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to access this auction order.", 403);
         }
 
-        return MapToDetailResponse(auctionOrder);
+        var invoice = await _dbContext.OrderInvoices.AsNoTracking()
+            .Where(item => item.AuctionOrderId == auctionOrderId && !item.IsDeleted)
+            .OrderByDescending(item => item.IssuedAt)
+            .Select(item => new AuctionOrderInvoiceResponse(item.InvoiceNo, item.Status.ToString(), item.IssuedAt, item.TotalAmount))
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return MapToDetailResponse(auctionOrder) with { Invoice = invoice };
     }
 
     public async Task<PagedAuctionOrderSummary> ListSellerOrdersAsync(
         Guid sellerId,
         int pageIndex,
         int pageSize,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SubOrderStatus? status = null,
+        Guid? auctionId = null)
     {
         if (pageIndex < 1) pageIndex = 1;
-        if (pageSize < 1) pageSize = 20;
+        if (pageSize < 1 || pageSize > 100) pageSize = 20;
 
-        var query = _dbContext.AuctionOrders.Where(a => a.SellerId == sellerId);
+        var query = _dbContext.AuctionOrders.AsNoTracking().Where(a => a.SellerId == sellerId && !a.IsDeleted);
+        if (status is not null) query = query.Where(a => a.Status == status.Value);
+        if (auctionId is not null) query = query.Where(a => a.AuctionId == auctionId.Value);
         var totalCount = await query.CountAsync(cancellationToken);
 
         var items = await query
             .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
             .Skip((pageIndex - 1) * pageSize)
             .Take(pageSize)
             .Select(a => new AuctionOrderSummaryResponse(
@@ -962,7 +973,16 @@ public class AuctionOrderService : IAuctionOrderService
                 a.ShippingFeeAmount,
                 a.CarrierCode,
                 a.TrackingCode,
-                a.LabelPrintUrl
+                a.LabelPrintUrl,
+                a.PaidAt,
+                a.CancelledAt,
+                a.PaidAt == null && (
+                    (a.Cancellation != null && !a.Cancellation.IsDeleted && a.Cancellation.ReasonCode == CancellationReasonCode.PaymentTimeout) ||
+                    a.StatusHistories.Any(history => !history.IsDeleted &&
+                        (history.AuctionCallbackStatus == "PaymentTimedOut" ||
+                         history.AuctionCallbackStatus == "Failed" ||
+                         history.AuctionCallbackStatus == "Expired"))),
+                a.Cancellation == null || a.Cancellation.IsDeleted ? null : a.Cancellation.ReasonCode.ToString()
             ))
             .ToListAsync(cancellationToken);
 
@@ -1022,7 +1042,11 @@ public class AuctionOrderService : IAuctionOrderService
                 a.ShippingFeeAmount,
                 a.CarrierCode,
                 a.TrackingCode,
-                a.LabelPrintUrl
+                a.LabelPrintUrl,
+                a.PaidAt,
+                a.CancelledAt,
+                false,
+                null
             ))
             .ToListAsync(cancellationToken);
 

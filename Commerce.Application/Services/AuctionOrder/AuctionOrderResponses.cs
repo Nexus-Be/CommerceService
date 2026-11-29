@@ -49,8 +49,11 @@ public sealed record AuctionOrderDetailResponse(
     string? CarrierCode = null,
     string? TrackingCode = null,
     string? LabelPrintUrl = null,
-    DateTimeOffset? EstimatedDeliveryAt = null
+    DateTimeOffset? EstimatedDeliveryAt = null,
+    AuctionOrderInvoiceResponse? Invoice = null
 );
+
+public sealed record AuctionOrderInvoiceResponse(string InvoiceNo, string Status, DateTimeOffset IssuedAt, decimal TotalAmount);
 
 public sealed record AuctionOrderSummaryResponse(
     Guid Id,
@@ -71,7 +74,11 @@ public sealed record AuctionOrderSummaryResponse(
     decimal? ShippingFeeAmount,
     string? CarrierCode = null,
     string? TrackingCode = null,
-    string? LabelPrintUrl = null
+    string? LabelPrintUrl = null,
+    DateTimeOffset? PaidAt = null,
+    DateTimeOffset? CancelledAt = null,
+    bool PaymentFailed = false,
+    string? CancellationReason = null
 )
 {
     public AuctionOrderSummaryResponse(

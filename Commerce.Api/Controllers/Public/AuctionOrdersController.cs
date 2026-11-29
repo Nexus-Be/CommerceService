@@ -197,6 +197,8 @@ public class AuctionOrdersController : ControllerBase
     public async Task<IActionResult> ListSellerOrders(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] SubOrderStatus? status = null,
+        [FromQuery] Guid? auctionId = null,
         CancellationToken ct = default)
     {
         if (!this.TryGetUserId(out var sellerId, out var authError))
@@ -207,7 +209,7 @@ public class AuctionOrdersController : ControllerBase
         if (page < 1) page = 1;
         if (pageSize < 1 || pageSize > 100) pageSize = 20;
 
-        var response = await _auctionOrderService.ListSellerOrdersAsync(sellerId, page, pageSize, ct);
+        var response = await _auctionOrderService.ListSellerOrdersAsync(sellerId, page, pageSize, ct, status, auctionId);
         return Ok(response);
     }
 

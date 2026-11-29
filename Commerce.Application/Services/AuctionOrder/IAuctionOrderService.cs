@@ -91,7 +91,9 @@ public interface IAuctionOrderService
         Guid sellerId,
         int pageIndex,
         int pageSize,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        SubOrderStatus? status = null,
+        Guid? auctionId = null);
 
     Task<PagedData<AuctionOrderSummaryResponse>> ListBuyerOrdersAsync(
         Guid buyerId,
