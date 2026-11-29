@@ -98,7 +98,10 @@ public sealed record SubOrderDetailResponse(
     DateTimeOffset? SellerAcceptedAt = null,
     DateTimeOffset? ShippedAt = null,
     DateTimeOffset? DeliveredAt = null,
-    List<AppliedVoucherDetail>? AppliedVouchers = null);
+    List<AppliedVoucherDetail>? AppliedVouchers = null,
+    decimal SellerReceiveAmount = 0m,
+    decimal PlatformFeeAmount = 0m,
+    decimal? PlatformFeePercent = null);
 
 public sealed record SubOrderShipmentInfo(
     Guid SubOrderId,
@@ -121,6 +124,13 @@ public sealed record SellerAcceptOrderResponse(
     string? TrackingCode,
     string? CarrierCode,
     string? LabelPrintUrl);
+
+public sealed record SellerRejectOrderResponse(
+    Guid SubOrderId,
+    string SubOrderNo,
+    string Status,
+    string CancellationReason,
+    DateTimeOffset RejectedAt);
 
 public sealed record RetryShipmentResponse(
     Guid SubOrderId,
@@ -174,7 +184,10 @@ public sealed record OrderResponse(
     DateTimeOffset PaymentDeadlineAt,
     DateTimeOffset CreatedAt,
     List<SubOrderDetailResponse> SubOrders,
-    List<AppliedVoucherDetail>? AppliedVouchers = null);
+    List<AppliedVoucherDetail>? AppliedVouchers = null,
+    decimal TotalItemsAmount = 0m,
+    decimal TotalShippingFeeAmount = 0m,
+    decimal TotalDiscountAmount = 0m);
 
 public sealed record SubOrderSummaryResponse(
     Guid SubOrderId,

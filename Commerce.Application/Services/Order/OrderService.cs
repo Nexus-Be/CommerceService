@@ -1549,9 +1549,16 @@ public sealed class OrderService : IOrderService
                 so.SellerAcceptedAt,
                 so.ShippedAt,
                 so.DeliveredAt,
-                subVouchers.Count > 0 ? subVouchers : null
+                subVouchers.Count > 0 ? subVouchers : null,
+                so.SellerReceiveAmount,
+                so.PlatformFeeAmount,
+                so.PlatformFeePercent
             );
         }).ToList();
+
+        var totalItemsAmount = order.SubOrders.Sum(s => s.ItemsAmount);
+        var totalShippingFeeAmount = order.SubOrders.Sum(s => s.ShippingFeeAmount);
+        var totalDiscountAmount = order.SubOrders.Sum(s => s.ShopDiscountAmount + s.ProductDiscountAmount + s.SystemDiscountAmount);
 
         var orderNo = $"ORD-{order.Id.ToString()[..8].ToUpperInvariant()}";
 
@@ -1564,7 +1571,10 @@ public sealed class OrderService : IOrderService
             order.PaymentDeadlineAt,
             order.CreatedAt,
             subOrderResponses,
-            orderAppliedVouchers.Count > 0 ? orderAppliedVouchers : null
+            orderAppliedVouchers.Count > 0 ? orderAppliedVouchers : null,
+            totalItemsAmount,
+            totalShippingFeeAmount,
+            totalDiscountAmount
         );
     }
 
@@ -1684,7 +1694,10 @@ public sealed class OrderService : IOrderService
             so.SellerAcceptedAt,
             so.ShippedAt,
             so.DeliveredAt,
-            appliedVouchers.Count > 0 ? appliedVouchers : null
+            appliedVouchers.Count > 0 ? appliedVouchers : null,
+            so.SellerReceiveAmount,
+            so.PlatformFeeAmount,
+            so.PlatformFeePercent
         );
     }
 
@@ -1987,17 +2000,48 @@ public sealed class OrderService : IOrderService
         );
     }
 
-    public async Task<SellerAcceptOrderResponse> SellerAcceptSubOrderAsync(Guid sellerId, Guid orderId, SellerAcceptOrderRequest request, CancellationToken ct = default)
+    private async Task<SubOrder> FindSubOrderForSellerAsync(Guid sellerId, Guid routeId, Guid bodySubOrderId, CancellationToken ct)
     {
+        var targetSubOrderId = bodySubOrderId != Guid.Empty ? bodySubOrderId : routeId;
+
         var so = await _dbContext.SubOrders
             .Include(s => s.Items)
-            .FirstOrDefaultAsync(s => s.Id == request.SubOrderId && s.OrderId == orderId, ct)
-            ?? throw new EntityNotFoundException("SUB_ORDER_NOT_FOUND", "SubOrder", request.SubOrderId);
+            .FirstOrDefaultAsync(s => s.Id == targetSubOrderId, ct);
+
+        if (so == null && bodySubOrderId != Guid.Empty && routeId != Guid.Empty)
+        {
+            so = await _dbContext.SubOrders
+                .Include(s => s.Items)
+                .FirstOrDefaultAsync(s => s.Id == bodySubOrderId && s.OrderId == routeId, ct);
+        }
+
+        if (so == null)
+        {
+            throw new EntityNotFoundException("SUB_ORDER_NOT_FOUND", "SubOrder", targetSubOrderId);
+        }
 
         if (so.SellerId != sellerId)
         {
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to manage this sub-order.", 403);
         }
+
+        return so;
+    }
+
+    public Task<SellerAcceptOrderResponse> SellerAcceptSubOrderDirectAsync(Guid sellerId, Guid subOrderId, SellerAcceptOrderRequest? request, CancellationToken ct = default)
+    {
+        var effectiveRequest = request ?? new SellerAcceptOrderRequest(subOrderId);
+        return ExecuteSellerAcceptSubOrderAsync(sellerId, subOrderId, effectiveRequest, ct);
+    }
+
+    public Task<SellerAcceptOrderResponse> SellerAcceptSubOrderAsync(Guid sellerId, Guid orderId, SellerAcceptOrderRequest request, CancellationToken ct = default)
+    {
+        return ExecuteSellerAcceptSubOrderAsync(sellerId, orderId, request, ct);
+    }
+
+    private async Task<SellerAcceptOrderResponse> ExecuteSellerAcceptSubOrderAsync(Guid sellerId, Guid routeId, SellerAcceptOrderRequest request, CancellationToken ct)
+    {
+        var so = await FindSubOrderForSellerAsync(sellerId, routeId, request.SubOrderId, ct);
 
         if (so.Status != SubOrderStatus.Paid && !(so.PaymentMethod == PaymentMethod.Cod && so.Status == SubOrderStatus.PendingPayment))
         {
@@ -2195,12 +2239,20 @@ public sealed class OrderService : IOrderService
         }
     }
 
+    public Task<SellerRejectOrderResponse> SellerRejectSubOrderDirectAsync(Guid sellerId, Guid subOrderId, SellerRejectOrderRequest? request, CancellationToken ct = default)
+    {
+        var effectiveRequest = request ?? new SellerRejectOrderRequest(subOrderId);
+        return ExecuteSellerRejectSubOrderAsync(sellerId, subOrderId, effectiveRequest, ct);
+    }
+
     public async Task SellerRejectSubOrderAsync(Guid sellerId, Guid orderId, SellerRejectOrderRequest request, CancellationToken ct = default)
     {
-        var so = await _dbContext.SubOrders
-            .Include(s => s.Items)
-            .FirstOrDefaultAsync(s => s.Id == request.SubOrderId && s.OrderId == orderId, ct)
-            ?? throw new EntityNotFoundException("SUB_ORDER_NOT_FOUND", "SubOrder", request.SubOrderId);
+        await ExecuteSellerRejectSubOrderAsync(sellerId, orderId, request, ct);
+    }
+
+    private async Task<SellerRejectOrderResponse> ExecuteSellerRejectSubOrderAsync(Guid sellerId, Guid routeId, SellerRejectOrderRequest request, CancellationToken ct)
+    {
+        var so = await FindSubOrderForSellerAsync(sellerId, routeId, request.SubOrderId, ct);
 
         if (so.SellerId != sellerId)
         {
@@ -2318,6 +2370,13 @@ public sealed class OrderService : IOrderService
             .ToList();
 
         await _fulfillmentClient.ReleaseSubOrderStockAsync(so.OrderId, itemsToRelease, ct);
+
+        return new SellerRejectOrderResponse(
+            so.Id,
+            so.SubOrderNo,
+            so.Status.ToString(),
+            cancellation.ReasonCode.ToString(),
+            cancellation.CreatedAt);
     }
 
     public async Task<ConfirmReceiptResponse> BuyerConfirmSubOrderReceiptAsync(Guid currentUserId, Guid subOrderId, CancellationToken ct = default)

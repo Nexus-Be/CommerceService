@@ -39,6 +39,13 @@ Không có (Phương thức không yêu cầu body payload).
   "subOrderId": "02000000-0000-0000-0000-000000000001",
   "subOrderNo": "SUB-20261121-0001",
   "status": "Confirmed",
+  "itemsAmount": 100000,
+  "shippingFeeAmount": 20000,
+  "discountAmount": 10000,
+  "totalAmount": 110000,
+  "sellerReceiveAmount": 85500,
+  "platformFeeAmount": 4500,
+  "platformFeePercent": 5.0,
   "items": [],
   "appliedVouchers": [
     {
