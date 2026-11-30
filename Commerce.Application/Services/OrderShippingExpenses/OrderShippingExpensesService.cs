@@ -50,13 +50,18 @@ internal sealed class OrderShippingExpensesService(ICommerceDbContext db) : IOrd
                 request.Bucket == "quarter" ? (g.Key.Month - 1) / 3 * 3 + 1 : g.Key.Month, g.Key.Day))
             .Select(g => new OrderShippingPoint(g.Key, g.Sum(s => s.Total), g.Sum(s => s.Cod))).OrderBy(p => p.Period).ToArray();
 
-        var heldForSellers = await orders.Where(s => !s.IsEscrowSettled && s.PaymentMethod != PaymentMethod.Cod &&
+        var held = await orders.Where(s => !s.IsEscrowSettled && s.PaymentMethod != PaymentMethod.Cod &&
                 (s.Status == SubOrderStatus.Paid || s.Status == SubOrderStatus.Confirmed ||
                  s.Status == SubOrderStatus.Shipping || s.Status == SubOrderStatus.Delivered ||
                  s.Status == SubOrderStatus.Returning || s.Status == SubOrderStatus.Completed))
-            .SumAsync(s => (decimal?)s.SellerReceiveAmount, cancellationToken) ?? 0m;
+            .GroupBy(s => 1)
+            .Select(g => new {
+                Seller = g.Sum(s => s.SellerReceiveAmount), Shipping = g.Sum(s => s.ShippingFeeAmount),
+                Fees = g.Sum(s => s.PlatformFeeAmount), Voucher = g.Sum(s => s.SystemDiscountAmount)
+            }).SingleOrDefaultAsync(cancellationToken);
 
-        return new OrderShippingExpensesResponse(heldForSellers, points.Sum(p => p.Amount), points.Sum(p => p.CodAmount), points,
+        return new OrderShippingExpensesResponse(held?.Seller ?? 0m, held?.Shipping ?? 0m,
+            held?.Fees ?? 0m, held?.Voucher ?? 0m, points.Sum(p => p.Amount), points.Sum(p => p.CodAmount), points,
             new PagedData<OrderShippingExpense>(items, PaginationMetadata.Create(page, pageSize, count)));
     }
 }

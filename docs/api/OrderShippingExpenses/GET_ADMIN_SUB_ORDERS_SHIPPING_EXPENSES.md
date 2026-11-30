@@ -10,3 +10,5 @@ is sourced separately from Wallet committed allocations to prevent duplicate exp
 Each entry contains order ID, sub-order ID and number, amount, completion time and whether the order is COD. `codTotal` and each point’s `codAmount` isolate simulated COD shipping.
 Returns 400 VAL_INVALID_INPUT for invalid dates or buckets, 401 if unauthenticated and 403 if the role is denied.
 Uses the recorded transition to completed where available, even if the order is later refunded. No balance mutations or migration. Verify completion, cancellation, protocol filtering, bucket boundaries and pagination.
+
+The current unsettled prepaid breakdown also returns heldShipping, heldPlatformFees and heldVoucherFunding in VND. These snapshots use the same orders as heldForSellers and are independent of the selected dates.
