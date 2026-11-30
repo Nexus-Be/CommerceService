@@ -24,7 +24,14 @@
 | `page` | Query | `int` | Không | Min: 1 | Trang |
 | `pageSize` | Query | `int` | Không | Range: 1-100 | Số bản ghi |
 | `sellerId` | Query | `Guid?` | Không | UUIDv4 | Lọc shop |
+| `buyerId` | Query | `Guid?` | Không | UUIDv4 | Lọc người mua |
 | `status` | Query | `SubOrderStatus?` | Không | Enum | Trạng thái |
+| `paymentMethod` | Query | `PaymentMethod?` | Không | Enum | `Wallet`, `Cod`, `Stripe` |
+| `isEscrowSettled` | Query | `bool?` | Không | Boolean | Trạng thái quyết toán |
+| `trackingCode` | Query | `string?` | Không | Exact match | Mã vận đơn |
+| `search` | Query | `string?` | Không | Case-insensitive | Tìm theo mã SubOrderNo hoặc TrackingCode |
+| `fromDate` | Query | `DateTimeOffset?` | Không | ISO 8601 | Từ ngày |
+| `toDate` | Query | `DateTimeOffset?` | Không | ISO 8601 | Đến ngày |
 
 ### 2.2 Request Body Record DTO
 Không có (Phương thức không yêu cầu body payload).

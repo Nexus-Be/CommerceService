@@ -90,8 +90,9 @@ public interface IOrderService
     /// <summary>Tra cứu lịch sử hoàn tiền chi tiết của đơn hàng.</summary>
     Task<List<OrderRefundResponse>> GetOrderRefundsAsync(Guid currentUserId, Guid orderId, CancellationToken ct = default);
 
-    /// <summary>Tra cứu bảng kê phân rã tài chính, doanh thu thực nhận và phí sàn của đơn hàng con cho Seller.</summary>
+    /// <summary>Tra cứu bảng kê phân rã tài chính, doanh thu thực nhận và phí sàn của đơn hàng con cho Seller/Buyer/Admin.</summary>
     Task<SubOrderFinancialBreakdownResponse> GetSubOrderFinancialBreakdownAsync(Guid currentUserId, Guid subOrderId, CancellationToken ct = default);
+    Task<SubOrderFinancialBreakdownResponse> GetSubOrderFinancialBreakdownAsync(Guid currentUserId, Guid subOrderId, bool isAdminOrStaff, CancellationToken ct = default);
 
     /// <summary>Tương thích ngược: Tra cứu theo Id thô.</summary>
     Task<OrderDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
@@ -129,6 +130,9 @@ public interface IOrderService
 
     /// <summary>Admin/Staff: Tra cứu danh sách đơn hàng con toàn sàn.</summary>
     Task<PagedData<SubOrderSummaryResponse>> ListAdminSubOrdersAsync(AdminSubOrderFilterRequest filter, CancellationToken ct = default);
+
+    /// <summary>Admin/Staff: Tổng hợp doanh thu và chiết khấu sàn từ đơn hàng con toàn sàn.</summary>
+    Task<AdminSubOrderRevenueSummaryResponse> GetAdminSubOrderRevenueSummaryAsync(AdminSubOrderRevenueFilterRequest filter, CancellationToken ct = default);
 
     /// <summary>Thực hiện giải ngân hoàn tiền ví và chuyển trạng thái SubOrder sang Refunded khi xử lý khiếu nại thành công (Internal S2S cho UserService).</summary>
     Task<DisputeRefundResponse> DisputeRefundSubOrderAsync(Guid subOrderId, DisputeRefundRequest request, CancellationToken ct = default);

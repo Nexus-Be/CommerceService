@@ -473,7 +473,7 @@ public class OrdersController : ControllerBase
         return Ok(response);
     }
 
-    /// <summary>Tra cứu bảng kê phân rã tài chính, doanh thu thực nhận và phí sàn của đơn hàng con cho Seller.</summary>
+    /// <summary>Tra cứu bảng kê phân rã tài chính, doanh thu thực nhận và phí sàn của đơn hàng con cho Seller, Buyer hoặc Admin/Staff.</summary>
     [HttpGet("/api/v1/sub-orders/{subOrderId:guid}/financial-breakdown")]
     public async Task<IActionResult> GetSubOrderFinancialBreakdown(
         [FromRoute] Guid subOrderId,
@@ -484,7 +484,8 @@ public class OrdersController : ControllerBase
             return authError;
         }
 
-        var response = await _orderService.GetSubOrderFinancialBreakdownAsync(currentUserId, subOrderId, ct);
+        var isAdminOrStaff = this.IsAdmin() || this.HasRole("staff");
+        var response = await _orderService.GetSubOrderFinancialBreakdownAsync(currentUserId, subOrderId, isAdminOrStaff, ct);
         return Ok(response);
     }
 
@@ -563,6 +564,17 @@ public class OrdersController : ControllerBase
         CancellationToken ct)
     {
         var response = await _orderService.ListAdminSubOrdersAsync(filter, ct);
+        return Ok(response);
+    }
+
+    /// <summary>Admin/Staff: Thống kê doanh thu và chiết khấu sàn từ đơn hàng con toàn sàn.</summary>
+    [HttpGet("/api/v1/admin/sub-orders/revenue-summary")]
+    [RequireRole("admin", "staff")]
+    public async Task<IActionResult> GetAdminSubOrderRevenueSummary(
+        [FromQuery] AdminSubOrderRevenueFilterRequest filter,
+        CancellationToken ct)
+    {
+        var response = await _orderService.GetAdminSubOrderRevenueSummaryAsync(filter, ct);
         return Ok(response);
     }
 }

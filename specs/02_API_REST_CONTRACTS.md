@@ -41,6 +41,10 @@
 * `POST /api/v1/sub-orders/{subOrderId}/delivery-status`: Webhook callback từ Fulfillment Service cập nhật trạng thái giao hàng (yêu cầu header `X-Internal-Service-Key`).
 * `POST /api/v1/sub-orders/{subOrderId}/shipments/retry`: Tạo lại vận đơn giao hàng khi gặp sự cố tạm thời với nhà vận chuyển (`R100`).
 * `GET /api/v1/sub-orders/{subOrderId}/shipments/timeline`: Theo dõi hành trình giao hàng chi tiết cho đơn con (`R101`).
+* `GET /api/v1/sub-orders/{subOrderId}/financial-breakdown`: Tra cứu bảng kê phân rã tài chính, chiết khấu sàn và tiền thực nhận cho Seller, Buyer hoặc Admin/Staff.
+* `GET /api/v1/admin/orders`: Admin/Staff tra cứu danh sách đơn hàng cha toàn sàn (phân trang tại DB).
+* `GET /api/v1/admin/sub-orders`: Admin/Staff tra cứu danh sách đơn hàng con toàn sàn (phân trang tại DB, hỗ trợ `search`, `paymentMethod`, `isEscrowSettled`, trả thêm `shopName`, `isEscrowSettled`, `systemDiscountAmount`).
+* `GET /api/v1/admin/sub-orders/revenue-summary`: Admin/Staff tổng hợp doanh thu, chiết khấu sàn (`totalPlatformFeeAmount`), trợ giá hệ thống (`totalSystemDiscountAmount`) và thu nhập ròng (`netPlatformRevenueAmount`) từ đơn con.
 * `GET /api/v1/orders/buyer/{buyerId}`: Tra cứu danh sách đơn của buyer (dành cho Admin/Staff/tương thích ngược).
 
 ### 1.3. Đơn Hàng Đấu Giá (`AuctionOrdersController` — `/api/v1/auction-orders`)

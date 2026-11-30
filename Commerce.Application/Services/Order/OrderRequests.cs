@@ -108,7 +108,20 @@ public sealed record AdminSubOrderFilterRequest(
     DateTimeOffset? FromDate = null,
     DateTimeOffset? ToDate = null,
     int Page = 1,
-    int PageSize = 20);
+    int PageSize = 20,
+    string? Search = null,
+    PaymentMethod? PaymentMethod = null,
+    bool? IsEscrowSettled = null);
+
+public sealed record AdminSubOrderRevenueFilterRequest(
+    Guid? SellerId = null,
+    Guid? BuyerId = null,
+    SubOrderStatus? Status = null,
+    PaymentMethod? PaymentMethod = null,
+    bool? IsEscrowSettled = null,
+    string? Search = null,
+    DateTimeOffset? FromDate = null,
+    DateTimeOffset? ToDate = null);
 
 public sealed record DisputeRefundRequest(
     [Required] Guid DisputeId,

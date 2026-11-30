@@ -262,6 +262,45 @@ public class OrderFinancialQueryTests : IDisposable
     }
 
     [Fact]
+    public async Task GetSubOrderFinancialBreakdownAsync_ShouldReturnBreakdown_WhenAdminOrStaff()
+    {
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var adminUserId = Guid.NewGuid();
+        var subOrderId = Guid.NewGuid();
+
+        _dbContext.SubOrders.Add(new SubOrder
+        {
+            Id = subOrderId,
+            SubOrderNo = "SUB-FIN-ADMIN",
+            OrderId = Guid.NewGuid(),
+            BuyerId = buyerId,
+            SellerId = sellerId,
+            Status = SubOrderStatus.Completed,
+            PaymentMethod = PaymentMethod.Wallet,
+            ContactPhone = "0901234567",
+            ItemsAmount = 200000m,
+            PlatformFeeAmount = 10000m,
+            PlatformFeePercent = 5m,
+            SellerReceiveAmount = 190000m,
+            ShippingFeeAmount = 30000m,
+            TotalAmount = 230000m,
+            IsEscrowSettled = true,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(-60),
+            CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var service = CreateOrderService();
+        var breakdown = await service.GetSubOrderFinancialBreakdownAsync(adminUserId, subOrderId, isAdminOrStaff: true, CancellationToken.None);
+
+        breakdown.SubOrderId.Should().Be(subOrderId);
+        breakdown.PlatformFeeAmount.Should().Be(10000m);
+        breakdown.SellerReceiveAmount.Should().Be(190000m);
+        breakdown.IsEscrowSettled.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task GetSubOrderFinancialBreakdownAsync_ShouldThrowNotFound_WhenSubOrderDoesNotExist()
     {
         // Arrange

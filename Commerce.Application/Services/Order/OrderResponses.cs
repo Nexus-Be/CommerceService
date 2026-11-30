@@ -214,7 +214,23 @@ public sealed record SubOrderSummaryResponse(
     bool ShipmentPendingCreation = false,
     List<SubOrderItemResponse>? Items = null,
     decimal PlatformFeeAmount = 0m,
-    decimal? PlatformFeePercent = null
+    decimal? PlatformFeePercent = null,
+    bool IsEscrowSettled = false,
+    decimal SystemDiscountAmount = 0m,
+    string? ShopName = null
+);
+
+public sealed record AdminSubOrderRevenueSummaryResponse(
+    int TotalSubOrders,
+    int CompletedSubOrders,
+    int SettledSubOrders,
+    int PendingSettlementSubOrders,
+    decimal TotalItemsAmount,
+    decimal TotalShippingFeeAmount,
+    decimal TotalSellerReceiveAmount,
+    decimal TotalPlatformFeeAmount,
+    decimal TotalSystemDiscountAmount,
+    decimal NetPlatformRevenueAmount
 );
 
 public sealed record ConfirmReceiptResponse(

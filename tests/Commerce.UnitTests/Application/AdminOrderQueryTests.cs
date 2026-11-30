@@ -244,4 +244,162 @@ public class AdminOrderQueryTests : IDisposable
         result.Pagination.TotalCount.Should().Be(1);
         result.Items[0].SubOrderNo.Should().Be("SO-ADM-03");
     }
+
+    [Fact]
+    public async Task ListAdminSubOrders_FiltersBySearchAndIsEscrowSettled_AndResolvesShopName()
+    {
+        var sellerId = Guid.NewGuid();
+        _mockUserClient
+            .Setup(c => c.GetSellerShopAsync(sellerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Commerce.Application.Interfaces.SellerShopResult(true, Guid.NewGuid(), "Cua Hang Admin Test"));
+
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            BuyerId = Guid.NewGuid(),
+            Status = OrderStatus.Completed,
+            TotalAmount = 400000m,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+        };
+        _dbContext.Orders.Add(order);
+
+        _dbContext.SubOrders.AddRange(
+            new SubOrder
+            {
+                Id = Guid.NewGuid(),
+                SubOrderNo = "SUB-SEARCH-HIT",
+                OrderId = order.Id,
+                BuyerId = order.BuyerId,
+                SellerId = sellerId,
+                Status = SubOrderStatus.Completed,
+                PaymentMethod = PaymentMethod.Wallet,
+                ContactPhone = "0901234567",
+                ItemsAmount = 200000m,
+                PlatformFeeAmount = 10000m,
+                PlatformFeePercent = 5m,
+                SellerReceiveAmount = 190000m,
+                TotalAmount = 200000m,
+                IsEscrowSettled = true,
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+            },
+            new SubOrder
+            {
+                Id = Guid.NewGuid(),
+                SubOrderNo = "SUB-SEARCH-MISS",
+                OrderId = order.Id,
+                BuyerId = order.BuyerId,
+                SellerId = sellerId,
+                Status = SubOrderStatus.Paid,
+                PaymentMethod = PaymentMethod.Cod,
+                ContactPhone = "0901234567",
+                ItemsAmount = 200000m,
+                TotalAmount = 200000m,
+                IsEscrowSettled = false,
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var filter = new AdminSubOrderFilterRequest(
+            Search: "search-hit",
+            PaymentMethod: PaymentMethod.Wallet,
+            IsEscrowSettled: true,
+            Page: 1,
+            PageSize: 10);
+
+        var result = await _orderService.ListAdminSubOrdersAsync(filter);
+
+        result.Pagination.TotalCount.Should().Be(1);
+        result.Items[0].SubOrderNo.Should().Be("SUB-SEARCH-HIT");
+        result.Items[0].IsEscrowSettled.Should().BeTrue();
+        result.Items[0].ShopName.Should().Be("Cua Hang Admin Test");
+    }
+
+    [Fact]
+    public async Task GetAdminSubOrderRevenueSummary_AggregatesActiveSubOrdersAndExcludesCancelledByDefault()
+    {
+        var order = new Order
+        {
+            Id = Guid.NewGuid(),
+            BuyerId = Guid.NewGuid(),
+            Status = OrderStatus.Completed,
+            TotalAmount = 500000m,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+        };
+        _dbContext.Orders.Add(order);
+
+        _dbContext.SubOrders.AddRange(
+            new SubOrder
+            {
+                Id = Guid.NewGuid(),
+                SubOrderNo = "SUB-REV-01",
+                OrderId = order.Id,
+                BuyerId = order.BuyerId,
+                SellerId = Guid.NewGuid(),
+                Status = SubOrderStatus.Completed,
+                PaymentMethod = PaymentMethod.Wallet,
+                ContactPhone = "0901234567",
+                ItemsAmount = 200000m,
+                ShippingFeeAmount = 30000m,
+                PlatformFeeAmount = 10000m,
+                SystemDiscountAmount = 2000m,
+                SellerReceiveAmount = 190000m,
+                TotalAmount = 228000m,
+                IsEscrowSettled = true,
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+            },
+            new SubOrder
+            {
+                Id = Guid.NewGuid(),
+                SubOrderNo = "SUB-REV-02",
+                OrderId = order.Id,
+                BuyerId = order.BuyerId,
+                SellerId = Guid.NewGuid(),
+                Status = SubOrderStatus.Paid,
+                PaymentMethod = PaymentMethod.Wallet,
+                ContactPhone = "0901234567",
+                ItemsAmount = 100000m,
+                ShippingFeeAmount = 20000m,
+                PlatformFeeAmount = 5000m,
+                SystemDiscountAmount = 0m,
+                SellerReceiveAmount = 95000m,
+                TotalAmount = 120000m,
+                IsEscrowSettled = false,
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+            },
+            new SubOrder
+            {
+                Id = Guid.NewGuid(),
+                SubOrderNo = "SUB-REV-CANCEL",
+                OrderId = order.Id,
+                BuyerId = order.BuyerId,
+                SellerId = Guid.NewGuid(),
+                Status = SubOrderStatus.Cancelled,
+                PaymentMethod = PaymentMethod.Wallet,
+                ContactPhone = "0901234567",
+                ItemsAmount = 999999m,
+                ShippingFeeAmount = 50000m,
+                PlatformFeeAmount = 50000m,
+                SystemDiscountAmount = 0m,
+                SellerReceiveAmount = 949999m,
+                TotalAmount = 1049999m,
+                IsEscrowSettled = false,
+                PaymentDeadlineAt = DateTimeOffset.UtcNow.AddMinutes(15)
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var summary = await _orderService.GetAdminSubOrderRevenueSummaryAsync(new AdminSubOrderRevenueFilterRequest());
+
+        summary.TotalSubOrders.Should().Be(3);
+        summary.CompletedSubOrders.Should().Be(1);
+        summary.SettledSubOrders.Should().Be(1);
+        summary.PendingSettlementSubOrders.Should().Be(1);
+        summary.TotalItemsAmount.Should().Be(300000m);
+        summary.TotalShippingFeeAmount.Should().Be(50000m);
+        summary.TotalSellerReceiveAmount.Should().Be(285000m);
+        summary.TotalPlatformFeeAmount.Should().Be(15000m);
+        summary.TotalSystemDiscountAmount.Should().Be(2000m);
+        summary.NetPlatformRevenueAmount.Should().Be(13000m);
+    }
 }

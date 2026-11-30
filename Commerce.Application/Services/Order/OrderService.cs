@@ -2781,7 +2781,10 @@ public sealed class OrderService : IOrderService
                     i.UnitPriceAfterDiscount
                 )).ToList(),
                 s.PlatformFeeAmount,
-                s.PlatformFeePercent
+                s.PlatformFeePercent,
+                s.IsEscrowSettled,
+                s.SystemDiscountAmount,
+                null
             ))
             .ToListAsync(ct);
 
@@ -4295,14 +4298,17 @@ public sealed class OrderService : IOrderService
         return refunds;
     }
 
-    public async Task<SubOrderFinancialBreakdownResponse> GetSubOrderFinancialBreakdownAsync(Guid currentUserId, Guid subOrderId, CancellationToken ct = default)
+    public Task<SubOrderFinancialBreakdownResponse> GetSubOrderFinancialBreakdownAsync(Guid currentUserId, Guid subOrderId, CancellationToken ct = default)
+        => GetSubOrderFinancialBreakdownAsync(currentUserId, subOrderId, false, ct);
+
+    public async Task<SubOrderFinancialBreakdownResponse> GetSubOrderFinancialBreakdownAsync(Guid currentUserId, Guid subOrderId, bool isAdminOrStaff, CancellationToken ct = default)
     {
         var so = await _dbContext.SubOrders
             .AsNoTracking()
-            .FirstOrDefaultAsync(s => s.Id == subOrderId, ct)
+            .FirstOrDefaultAsync(s => s.Id == subOrderId && !s.IsDeleted, ct)
             ?? throw new EntityNotFoundException("SUB_ORDER_NOT_FOUND", "SubOrder", subOrderId);
 
-        if (so.SellerId != currentUserId && so.BuyerId != currentUserId)
+        if (!isAdminOrStaff && so.SellerId != currentUserId && so.BuyerId != currentUserId)
         {
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to view the financial breakdown of this sub-order.", 403);
         }
@@ -4897,60 +4903,38 @@ public sealed class OrderService : IOrderService
         var page = Math.Max(1, filter.Page);
         var pageSize = Math.Clamp(filter.PageSize, 1, 100);
 
-        var query = _dbContext.SubOrders
-            .AsNoTracking()
-            .Include(s => s.Items)
-            .Where(s => !s.IsDeleted);
-
-        if (filter.BuyerId.HasValue && filter.BuyerId.Value != Guid.Empty)
-        {
-            query = query.Where(s => s.BuyerId == filter.BuyerId.Value);
-        }
-
-        if (filter.SellerId.HasValue && filter.SellerId.Value != Guid.Empty)
-        {
-            query = query.Where(s => s.SellerId == filter.SellerId.Value);
-        }
-
-        if (filter.Status.HasValue)
-        {
-            query = query.Where(s => s.Status == filter.Status.Value);
-        }
-
-        if (!string.IsNullOrWhiteSpace(filter.TrackingCode))
-        {
-            query = query.Where(s => s.TrackingCode == filter.TrackingCode);
-        }
-
-        if (filter.FromDate.HasValue)
-        {
-            query = query.Where(s => s.CreatedAt >= filter.FromDate.Value);
-        }
-
-        if (filter.ToDate.HasValue)
-        {
-            query = query.Where(s => s.CreatedAt <= filter.ToDate.Value);
-        }
+        var query = BuildAdminSubOrderQuery(
+            includeItems: true,
+            filter.SellerId,
+            filter.BuyerId,
+            filter.Status,
+            filter.TrackingCode,
+            filter.Search,
+            filter.PaymentMethod,
+            filter.IsEscrowSettled,
+            filter.FromDate,
+            filter.ToDate);
 
         var totalCount = await query.CountAsync(ct);
 
-        var items = await query
+        var rawItems = await query
             .OrderByDescending(s => s.CreatedAt)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(s => new SubOrderSummaryResponse(
+            .Select(s => new
+            {
                 s.Id,
                 s.SubOrderNo,
                 s.OrderId,
                 s.BuyerId,
                 s.SellerId,
-                s.Status.ToString(),
-                s.PaymentMethod.ToString(),
+                Status = s.Status.ToString(),
+                PaymentMethod = s.PaymentMethod.ToString(),
                 s.ItemsAmount,
                 s.ShippingFeeAmount,
                 s.TotalAmount,
                 s.SellerReceiveAmount,
-                s.Items.Count(i => !i.IsDeleted),
+                ItemCount = s.Items.Count(i => !i.IsDeleted),
                 s.CreatedAt,
                 s.SellerAcceptedAt,
                 s.ShippedAt,
@@ -4961,7 +4945,7 @@ public sealed class OrderService : IOrderService
                 s.TrackingCode,
                 s.LabelPrintUrl,
                 s.ShipmentPendingCreation,
-                s.Items.Where(i => !i.IsDeleted).Select(i => new SubOrderItemResponse(
+                Items = s.Items.Where(i => !i.IsDeleted).Select(i => new SubOrderItemResponse(
                     i.Id,
                     i.ProductId,
                     i.SkuId,
@@ -4973,11 +4957,167 @@ public sealed class OrderService : IOrderService
                     i.UnitPriceAfterDiscount
                 )).ToList(),
                 s.PlatformFeeAmount,
-                s.PlatformFeePercent
-            ))
+                s.PlatformFeePercent,
+                s.IsEscrowSettled,
+                s.SystemDiscountAmount
+            })
             .ToListAsync(ct);
 
+        var shopNames = await ResolveShopNamesAsync(rawItems.Select(x => x.SellerId), ct);
+
+        var items = rawItems.Select(s => new SubOrderSummaryResponse(
+            s.Id,
+            s.SubOrderNo,
+            s.OrderId,
+            s.BuyerId,
+            s.SellerId,
+            s.Status,
+            s.PaymentMethod,
+            s.ItemsAmount,
+            s.ShippingFeeAmount,
+            s.TotalAmount,
+            s.SellerReceiveAmount,
+            s.ItemCount,
+            s.CreatedAt,
+            s.SellerAcceptedAt,
+            s.ShippedAt,
+            s.DeliveredAt,
+            s.CompletedAt,
+            s.CancelledAt,
+            s.CarrierCode,
+            s.TrackingCode,
+            s.LabelPrintUrl,
+            s.ShipmentPendingCreation,
+            s.Items,
+            s.PlatformFeeAmount,
+            s.PlatformFeePercent,
+            s.IsEscrowSettled,
+            s.SystemDiscountAmount,
+            shopNames.TryGetValue(s.SellerId, out var shopName) ? shopName : null
+        )).ToList();
+
         return new PagedData<SubOrderSummaryResponse>(items, PaginationMetadata.Create(page, pageSize, totalCount));
+    }
+
+    public async Task<AdminSubOrderRevenueSummaryResponse> GetAdminSubOrderRevenueSummaryAsync(
+        AdminSubOrderRevenueFilterRequest filter,
+        CancellationToken ct = default)
+    {
+        var query = BuildAdminSubOrderQuery(
+            includeItems: false,
+            filter.SellerId,
+            filter.BuyerId,
+            filter.Status,
+            trackingCode: null,
+            filter.Search,
+            filter.PaymentMethod,
+            filter.IsEscrowSettled,
+            filter.FromDate,
+            filter.ToDate);
+
+        var totalSubOrders = await query.CountAsync(ct);
+        var completedSubOrders = await query.CountAsync(s => s.Status == SubOrderStatus.Completed, ct);
+        var settledSubOrders = await query.CountAsync(s => s.IsEscrowSettled, ct);
+        var pendingSettlementSubOrders = await query.CountAsync(
+            s => !s.IsEscrowSettled && s.Status != SubOrderStatus.Cancelled && s.Status != SubOrderStatus.Refunded,
+            ct);
+
+        var revenueQuery = filter.Status.HasValue
+            ? query
+            : query.Where(s => s.Status != SubOrderStatus.Cancelled && s.Status != SubOrderStatus.Refunded);
+
+        var totalItemsAmount = await revenueQuery.SumAsync(s => (decimal?)s.ItemsAmount, ct) ?? 0m;
+        var totalShippingFeeAmount = await revenueQuery.SumAsync(s => (decimal?)s.ShippingFeeAmount, ct) ?? 0m;
+        var totalSellerReceiveAmount = await revenueQuery.SumAsync(s => (decimal?)s.SellerReceiveAmount, ct) ?? 0m;
+        var totalPlatformFeeAmount = await revenueQuery.SumAsync(s => (decimal?)s.PlatformFeeAmount, ct) ?? 0m;
+        var totalSystemDiscountAmount = await revenueQuery.SumAsync(s => (decimal?)s.SystemDiscountAmount, ct) ?? 0m;
+        var netPlatformRevenueAmount = totalPlatformFeeAmount - totalSystemDiscountAmount;
+
+        return new AdminSubOrderRevenueSummaryResponse(
+            totalSubOrders,
+            completedSubOrders,
+            settledSubOrders,
+            pendingSettlementSubOrders,
+            totalItemsAmount,
+            totalShippingFeeAmount,
+            totalSellerReceiveAmount,
+            totalPlatformFeeAmount,
+            totalSystemDiscountAmount,
+            netPlatformRevenueAmount);
+    }
+
+    private IQueryable<SubOrder> BuildAdminSubOrderQuery(
+        bool includeItems,
+        Guid? sellerId,
+        Guid? buyerId,
+        SubOrderStatus? status,
+        string? trackingCode,
+        string? search,
+        PaymentMethod? paymentMethod,
+        bool? isEscrowSettled,
+        DateTimeOffset? fromDate,
+        DateTimeOffset? toDate)
+    {
+        IQueryable<SubOrder> query = _dbContext.SubOrders.AsNoTracking();
+        if (includeItems)
+        {
+            query = query.Include(s => s.Items);
+        }
+
+        query = query.Where(s => !s.IsDeleted);
+
+        if (buyerId.HasValue && buyerId.Value != Guid.Empty)
+        {
+            query = query.Where(s => s.BuyerId == buyerId.Value);
+        }
+
+        if (sellerId.HasValue && sellerId.Value != Guid.Empty)
+        {
+            query = query.Where(s => s.SellerId == sellerId.Value);
+        }
+
+        if (status.HasValue)
+        {
+            query = query.Where(s => s.Status == status.Value);
+        }
+
+        if (paymentMethod.HasValue)
+        {
+            query = query.Where(s => s.PaymentMethod == paymentMethod.Value);
+        }
+
+        if (isEscrowSettled.HasValue)
+        {
+            query = query.Where(s => s.IsEscrowSettled == isEscrowSettled.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(trackingCode))
+        {
+            var trimmedTracking = trackingCode.Trim();
+            query = query.Where(s => s.TrackingCode == trimmedTracking);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(s =>
+                s.SubOrderNo.ToLower().Contains(term) ||
+                (s.TrackingCode != null && s.TrackingCode.ToLower().Contains(term)));
+        }
+
+        if (fromDate.HasValue)
+        {
+            var fromUtc = fromDate.Value.ToUniversalTime();
+            query = query.Where(s => s.CreatedAt >= fromUtc);
+        }
+
+        if (toDate.HasValue)
+        {
+            var toUtc = toDate.Value.ToUniversalTime();
+            query = query.Where(s => s.CreatedAt <= toUtc);
+        }
+
+        return query;
     }
 
     public async Task<DisputeRefundResponse> DisputeRefundSubOrderAsync(Guid subOrderId, DisputeRefundRequest request, CancellationToken ct = default)
