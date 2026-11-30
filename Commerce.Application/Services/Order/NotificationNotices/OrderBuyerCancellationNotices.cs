@@ -19,9 +19,12 @@ public static class OrderBuyerCancellationNotices
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static void Enqueue(ICommerceDbContext db, INotificationSettings? settings, SubOrder subOrder, string? reason)
+    public static void Enqueue(ICommerceDbContext db, INotificationSettings? settings, SubOrder subOrder, SubOrderStatus previousStatus, string? reason)
     {
-        if (settings is not { Enabled: true })
+        if (settings is not { Enabled: true } ||
+            previousStatus is not (SubOrderStatus.Paid or SubOrderStatus.Shipping) ||
+            subOrder.PaidAt is not { } paidAt ||
+            subOrder.CancelledAt is not { } cancelledAt)
             return;
 
         var eventId = NotificationEventIdGenerator.Generate(Kind, subOrder.Id, "buyer-cancel");
@@ -29,7 +32,12 @@ public static class OrderBuyerCancellationNotices
             return;
 
         var now = DateTimeOffset.UtcNow;
-        var effectiveReason = string.IsNullOrWhiteSpace(reason) ? "Buyer cancelled sub-order." : (reason.Length > 500 ? reason[..500] : reason);
+        var cleanedReason = reason is null
+            ? string.Empty
+            : new string(reason.Select(character => char.IsControl(character) ? ' ' : character).ToArray()).Trim();
+        var effectiveReason = string.IsNullOrWhiteSpace(cleanedReason)
+            ? "Buyer cancelled sub-order."
+            : (cleanedReason.Length > 500 ? cleanedReason[..500] : cleanedReason);
         var shopId = subOrder.ShopId;
         var isAwaitingData = !shopId.HasValue || shopId.Value == Guid.Empty;
 
@@ -42,10 +50,14 @@ public static class OrderBuyerCancellationNotices
             sellerUserId = subOrder.SellerId,
             orderKind = "Regular",
             orderNo = subOrder.SubOrderNo,
+            previousOrderStatus = previousStatus == SubOrderStatus.Paid ? "Paid" : "Shipping",
             orderStatus = "Cancelled",
+            cancelledBy = "Buyer",
+            handoverStatus = "NotHandedOver",
             reason = effectiveReason,
-            paidAt = subOrder.PaidAt ?? now,
-            cancelledAt = subOrder.CancelledAt ?? now
+            orderCreatedAt = subOrder.CreatedAt,
+            paidAt,
+            cancelledAt
         };
 
         var payloadJson = JsonSerializer.Serialize(payload, Json);

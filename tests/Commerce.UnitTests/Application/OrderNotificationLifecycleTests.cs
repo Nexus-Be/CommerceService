@@ -42,6 +42,7 @@ public sealed class OrderNotificationLifecycleTests : IDisposable
             SellerReceiveAmount = 95000m,
             PaymentMethod = PaymentMethod.Wallet,
             Status = SubOrderStatus.Paid,
+            CreatedAt = now.AddHours(-1),
             PaidAt = now.AddMinutes(-30),
             PaymentDeadlineAt = now.AddMinutes(15),
             SellerRespondDeadlineAt = now.AddHours(23),
@@ -141,7 +142,7 @@ public sealed class OrderNotificationLifecycleTests : IDisposable
         subOrder.Status = SubOrderStatus.Cancelled;
         subOrder.CancelledAt = DateTimeOffset.UtcNow;
 
-        OrderBuyerCancellationNotices.Enqueue(_db, settings, subOrder, "Buyer changed mind.");
+        OrderBuyerCancellationNotices.Enqueue(_db, settings, subOrder, SubOrderStatus.Paid, "Buyer changed mind.");
 
         _db.NotificationOutbox.Local.Should().ContainSingle();
         var item = _db.NotificationOutbox.Local.First();
@@ -152,6 +153,13 @@ public sealed class OrderNotificationLifecycleTests : IDisposable
         root.GetProperty("reason").GetString().Should().Be("Buyer changed mind.");
         root.GetProperty("orderStatus").GetString().Should().Be("Cancelled");
         root.GetProperty("buyerUserId").GetGuid().Should().Be(subOrder.BuyerId);
+        root.GetProperty("sellerUserId").GetGuid().Should().Be(subOrder.SellerId);
+        root.GetProperty("previousOrderStatus").GetString().Should().Be("Paid");
+        root.GetProperty("cancelledBy").GetString().Should().Be("Buyer");
+        root.GetProperty("handoverStatus").GetString().Should().Be("NotHandedOver");
+        root.GetProperty("orderCreatedAt").GetDateTimeOffset().Should().Be(subOrder.CreatedAt);
+        root.GetProperty("paidAt").GetDateTimeOffset().Should().Be(subOrder.PaidAt!.Value);
+        root.GetProperty("cancelledAt").GetDateTimeOffset().Should().Be(subOrder.CancelledAt!.Value);
     }
 
     [Fact]

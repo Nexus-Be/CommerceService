@@ -1938,12 +1938,15 @@ public sealed class OrderService : IOrderService
             CreatedAt = now
         });
 
+        OrderBuyerCancellationNotices.Enqueue(_dbContext, _notificationSettings, subOrder, previousStatus, request.ReasonNote);
+
         var refundableItemsAmount = Math.Max(0m, subOrder.TotalAmount - subOrder.ShippingFeeAmount);
         decimal refundAmount = 0m;
+        OrderRefund? refund = null;
         if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && refundableItemsAmount > 0)
         {
             refundAmount = refundableItemsAmount;
-            var refund = new OrderRefund
+            refund = new OrderRefund
             {
                 Id = Guid.NewGuid(),
                 SubOrderId = subOrder.Id,
@@ -1967,6 +1970,11 @@ public sealed class OrderService : IOrderService
             {
                 var walletResult = await _walletClient.RefundSubOrderPaymentAsync(
                     subOrder.Id, subOrder.OrderId, subOrder.BuyerId.ToString(), refundAmount, request.ReasonNote ?? "Buyer cancelled sub-order before seller confirmation.", ct);
+                if (!walletResult.Succeeded)
+                {
+                    refund.FailureCode = walletResult.ErrorCode ?? "WALLET_REFUND_FAILED";
+                }
+
                 var refundSucceeded = await RefundOutcome.ApplyAsync(_dbContext, refund, walletResult, ct, _notificationSettings);
 
                 if (refundSucceeded)
@@ -2035,8 +2043,6 @@ public sealed class OrderService : IOrderService
             }
         }
 
-        OrderBuyerCancellationNotices.Enqueue(_dbContext, _notificationSettings, subOrder, request.ReasonNote);
-
         await _dbContext.SaveChangesAsync(ct);
 
         if (!wasPaid && subOrder.PaymentMethod == PaymentMethod.Stripe && parentOrder?.Status == OrderStatus.Cancelled)
@@ -2096,7 +2102,9 @@ public sealed class OrderService : IOrderService
             CancelledAt: now,
             RefundAmount: refundAmount,
             InventoryReleased: inventoryReleased,
-            CarrierShipmentCancelled: carrierShipmentCancelled
+            CarrierShipmentCancelled: carrierShipmentCancelled,
+            RefundStatus: refund?.Status.ToString(),
+            RefundTransactionId: refund?.RefundTransactionId
         );
     }
 

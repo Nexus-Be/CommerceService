@@ -268,6 +268,38 @@ public class OrderLifecycleTests : IDisposable
         mockSettlement.Verify(s => s.ReleaseSubsidyAsync(subOrder.Id, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(PaymentMethod.Wallet, false)]
+    [InlineData(PaymentMethod.Stripe, false)]
+    [InlineData(PaymentMethod.Wallet, true)]
+    [InlineData(PaymentMethod.Stripe, true)]
+    public async Task CancelSubOrderAsync_ReportsWalletOutcomeForPaidOrders(PaymentMethod paymentMethod, bool refunded)
+    {
+        var buyerId = Guid.NewGuid();
+        var (order, subOrder) = await SeedOrderWithSubOrderAsync(
+            buyerId, Guid.NewGuid(), OrderStatus.Paid, SubOrderStatus.Paid);
+        subOrder.PaymentMethod = paymentMethod;
+        await _dbContext.SaveChangesAsync();
+        var transactionId = refunded ? Guid.NewGuid() : (Guid?)null;
+        _mockWalletClient
+            .Setup(w => w.RefundSubOrderPaymentAsync(subOrder.Id, order.Id, buyerId.ToString(),
+                subOrder.TotalAmount - subOrder.ShippingFeeAmount, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(refunded
+                ? WalletRefundResult.Success(transactionId, replayed: false)
+                : WalletRefundResult.Failure("FEATURE_DISABLED"));
+
+        var response = await CreateOrderService().CancelSubOrderAsync(buyerId, subOrder.Id, new CancelSubOrderRequest());
+
+        response.Status.Should().Be(SubOrderStatus.Cancelled.ToString());
+        var refund = await _dbContext.OrderRefunds.SingleAsync(item => item.SubOrderId == subOrder.Id);
+        var expectedStatus = refunded ? RefundStatus.Completed : RefundStatus.WalletPending;
+        refund.Status.Should().Be(expectedStatus);
+        refund.RefundTransactionId.Should().Be(transactionId);
+        refund.FailureCode.Should().Be(refunded ? null : "FEATURE_DISABLED");
+        response.RefundStatus.Should().Be(expectedStatus.ToString());
+        response.RefundTransactionId.Should().Be(transactionId);
+    }
+
     [Fact]
     public async Task CancelSubOrderAsync_ShouldSucceedFailSafe_WhenSubsidyReleaseThrows()
     {

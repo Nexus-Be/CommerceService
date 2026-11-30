@@ -240,7 +240,9 @@ public sealed record CancelSubOrderResponse(
     DateTimeOffset CancelledAt,
     decimal RefundAmount,
     bool InventoryReleased,
-    bool CarrierShipmentCancelled
+    bool CarrierShipmentCancelled,
+    string? RefundStatus = null,
+    Guid? RefundTransactionId = null
 );
 
 public sealed record RepayOrderResponse(
