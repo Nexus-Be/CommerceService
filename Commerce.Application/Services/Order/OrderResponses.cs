@@ -230,7 +230,11 @@ public sealed record AdminSubOrderRevenueSummaryResponse(
     decimal TotalSellerReceiveAmount,
     decimal TotalPlatformFeeAmount,
     decimal TotalSystemDiscountAmount,
-    decimal NetPlatformRevenueAmount
+    decimal NetPlatformRevenueAmount,
+    decimal SettledSellerWalletAmount,
+    int PlatformVoucherBuyerCount,
+    int PlatformVoucherUseCount,
+    decimal PlatformVoucherDiscountAmount
 );
 
 public sealed record ConfirmReceiptResponse(

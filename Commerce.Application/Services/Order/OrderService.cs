@@ -5033,6 +5033,24 @@ public sealed class OrderService : IOrderService
         var totalSystemDiscountAmount = await revenueQuery.SumAsync(s => (decimal?)s.SystemDiscountAmount, ct) ?? 0m;
         var netPlatformRevenueAmount = totalPlatformFeeAmount - totalSystemDiscountAmount;
 
+        var settledSellerWalletAmount = await query
+            .Where(s => s.Status == SubOrderStatus.Completed && s.IsEscrowSettled
+                && (s.PaymentMethod == PaymentMethod.Wallet || s.PaymentMethod == PaymentMethod.Stripe))
+            .SumAsync(s => (decimal?)s.SellerReceiveAmount, ct) ?? 0m;
+
+        var platformVoucherTotals = await (
+            from usage in _dbContext.DiscountCodeUsages.AsNoTracking()
+            join code in _dbContext.DiscountCodes.IgnoreQueryFilters().AsNoTracking()
+                on usage.DiscountCodeId equals code.Id
+            where usage.Status == DiscountUsageStatus.Used && code.ScopeType == DiscountScopeType.System
+            group usage by 1 into usages
+            select new
+            {
+                Buyers = usages.Select(usage => usage.UserId).Distinct().Count(),
+                Uses = usages.Count(),
+                Amount = usages.Sum(usage => usage.DiscountAmount)
+            }).SingleOrDefaultAsync(ct);
+
         return new AdminSubOrderRevenueSummaryResponse(
             totalSubOrders,
             completedSubOrders,
@@ -5043,7 +5061,11 @@ public sealed class OrderService : IOrderService
             totalSellerReceiveAmount,
             totalPlatformFeeAmount,
             totalSystemDiscountAmount,
-            netPlatformRevenueAmount);
+            netPlatformRevenueAmount,
+            settledSellerWalletAmount,
+            platformVoucherTotals?.Buyers ?? 0,
+            platformVoucherTotals?.Uses ?? 0,
+            platformVoucherTotals?.Amount ?? 0m);
     }
 
     private IQueryable<SubOrder> BuildAdminSubOrderQuery(

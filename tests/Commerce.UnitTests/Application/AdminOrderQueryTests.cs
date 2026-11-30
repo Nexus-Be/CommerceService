@@ -401,5 +401,57 @@ public class AdminOrderQueryTests : IDisposable
         summary.TotalPlatformFeeAmount.Should().Be(15000m);
         summary.TotalSystemDiscountAmount.Should().Be(2000m);
         summary.NetPlatformRevenueAmount.Should().Be(13000m);
+        summary.SettledSellerWalletAmount.Should().Be(190000m);
+    }
+
+    [Fact]
+    public async Task RevenueSummary_CountsDistinctPlatformVoucherBuyersAndExcludesReleasedAndShopVouchers()
+    {
+        var platform = new DiscountCode
+        {
+            Id = Guid.NewGuid(),
+            Code = "PLATFORM",
+            Name = "Platform voucher",
+            ScopeType = DiscountScopeType.System,
+            DiscountType = DiscountType.FixedAmount,
+            DiscountValue = 10000m,
+            Status = DiscountStatus.Expired
+        };
+        var shop = new DiscountCode
+        {
+            Id = Guid.NewGuid(),
+            Code = "SHOP",
+            Name = "Shop voucher",
+            ScopeType = DiscountScopeType.Shop,
+            DiscountType = DiscountType.FixedAmount,
+            DiscountValue = 10000m,
+            Status = DiscountStatus.Active
+        };
+        _dbContext.DiscountCodes.AddRange(platform, shop);
+
+        var buyer = Guid.NewGuid();
+        _dbContext.DiscountCodeUsages.AddRange(
+            Usage(platform.Id, buyer, DiscountUsageStatus.Used, 8000m),
+            Usage(platform.Id, buyer, DiscountUsageStatus.Used, 4000m),
+            Usage(platform.Id, Guid.NewGuid(), DiscountUsageStatus.Used, 5000m),
+            Usage(platform.Id, Guid.NewGuid(), DiscountUsageStatus.Reserved, 10000m),
+            Usage(platform.Id, Guid.NewGuid(), DiscountUsageStatus.Released, 10000m),
+            Usage(shop.Id, Guid.NewGuid(), DiscountUsageStatus.Used, 10000m));
+        await _dbContext.SaveChangesAsync();
+
+        var summary = await _orderService.GetAdminSubOrderRevenueSummaryAsync(new AdminSubOrderRevenueFilterRequest());
+
+        summary.PlatformVoucherBuyerCount.Should().Be(2);
+        summary.PlatformVoucherUseCount.Should().Be(3);
+        summary.PlatformVoucherDiscountAmount.Should().Be(17000m);
+
+        static DiscountCodeUsage Usage(Guid codeId, Guid userId, DiscountUsageStatus status, decimal amount) => new()
+        {
+            Id = Guid.NewGuid(),
+            DiscountCodeId = codeId,
+            UserId = userId,
+            Status = status,
+            DiscountAmount = amount
+        };
     }
 }

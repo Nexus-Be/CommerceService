@@ -52,11 +52,18 @@ Không có.
   "totalSellerReceiveAmount": 2375000,
   "totalPlatformFeeAmount": 125000,
   "totalSystemDiscountAmount": 20000,
-  "netPlatformRevenueAmount": 105000
+  "netPlatformRevenueAmount": 105000,
+  "settledSellerWalletAmount": 2375000,
+  "platformVoucherBuyerCount": 2,
+  "platformVoucherUseCount": 3,
+  "platformVoucherDiscountAmount": 20000
 }
 ```
 
 ---
+
+- `settledSellerWalletAmount`: Tổng tiền seller trên các đơn con đã hoàn tất, đã quyết toán và thanh toán qua Wallet hoặc Stripe. Tôn trọng bộ lọc đơn hiện có.
+- `platformVoucherBuyerCount`, `platformVoucherUseCount`, `platformVoucherDiscountAmount`: Thống kê toàn sàn, không áp dụng bộ lọc đơn. Đếm người mua duy nhất, số bản ghi và tổng số tiền giảm từ `DiscountCodeUsage` còn ở trạng thái `Used` (1), với mã thuộc phạm vi `System` (0). Không tính giữ chỗ hoặc lượt đã giải phóng.
 
 ## 4. Ma trận Mã lỗi RFC 9110 (Error Matrix)
 
@@ -73,4 +80,4 @@ Không có.
 - [x] **Application:** `IOrderService`, `OrderService`, `OrderRequests`, `OrderResponses`.
 - [x] **Api:** `OrdersController.GetAdminSubOrderRevenueSummary`.
 - [x] **Tests:** `AdminOrderQueryTests` đạt 100%.
-- [x] **Verify:** `dotnet build Commerce.sln -c Release` & `dotnet test Commerce.sln -c Release` pass 100%.
+- [x] **Verify:** `dotnet build Commerce.sln -c Release` & `dotnet test Commerce.sln -c Release` đạt 756 test. 13 test tích hợp PostgreSQL được bỏ qua trong môi trường kiểm tra này.
