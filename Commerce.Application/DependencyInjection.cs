@@ -14,6 +14,7 @@ public static class DependencyInjection
         services.AddScoped<Commerce.Application.Services.Audit.IAuditSyncSourceService, Commerce.Application.Services.Audit.AuditSyncSourceService>();
         services.AddScoped<ICartService, CartService>();
         services.AddScoped<IOrderService, OrderService>();
+        services.AddScoped<Services.OrderShippingExpenses.IOrderShippingExpensesService, Services.OrderShippingExpenses.OrderShippingExpensesService>();
         services.AddScoped<IAuctionOrderService, AuctionOrderService>();
         services.AddSingleton<IVoucherCalculationEngine, VoucherCalculationEngine>();
         services.AddScoped<IVoucherLifecycleService, VoucherLifecycleService>();

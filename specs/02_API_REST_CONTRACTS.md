@@ -79,3 +79,8 @@ CommerceService sử dụng `HttpClientFactory` kèm cơ chế chịu lỗi Fail
   - `POST /api/v1/internal/users/penalties`: Phạt điểm uy tín khi Seller hủy đơn vi phạm.
 * **`IAuctionClient`** (`AuctionService` — Port 8004):
   - Tra cứu thông tin phiên đấu giá và đối soát số tiền thắng cuộc.
+
+
+### Admin shipping expenses
+
+`GET /api/v1/admin/sub-orders/shipping-expenses` reports simulated GHN expenses for COD and legacy settlements. See the [API contract](../docs/api/OrderShippingExpenses/GET_ADMIN_SUB_ORDERS_SHIPPING_EXPENSES.md).
