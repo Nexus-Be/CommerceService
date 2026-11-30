@@ -25,6 +25,7 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddApplicationServices();
 builder.Services.AddInfrastructureServices(builder.Configuration);
 builder.Services.AddHostedService<PaymentTimeoutWorker>();
+builder.Services.AddHostedService<DeliveredAutoCompleteWorker>();
 builder.Services.AddHostedService<AuctionCallbackRetryWorker>();
 builder.Services.AddHostedService<AuctionFinancialRetryWorker>();
 builder.Services.AddHostedService<SettlementRetryWorker>();

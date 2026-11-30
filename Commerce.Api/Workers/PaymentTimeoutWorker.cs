@@ -38,7 +38,7 @@ public sealed class PaymentTimeoutWorker : BackgroundService
         {
             try
             {
-                await ProcessExpiredOrdersAsync(stoppingToken);
+                await ProcessExpiredOrdersAsync(includeDeliveredAutoComplete: false, stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -49,7 +49,10 @@ public sealed class PaymentTimeoutWorker : BackgroundService
         _logger.LogInformation("[PaymentTimeoutWorker] Background service is stopping.");
     }
 
-    internal async Task ProcessExpiredOrdersAsync(CancellationToken ct)
+    internal Task ProcessExpiredOrdersAsync(CancellationToken ct) =>
+        ProcessExpiredOrdersAsync(includeDeliveredAutoComplete: true, ct);
+
+    private async Task ProcessExpiredOrdersAsync(bool includeDeliveredAutoComplete, CancellationToken ct)
     {
         using var scope = _serviceProvider.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<ICommerceDbContext>();
@@ -625,139 +628,19 @@ public sealed class PaymentTimeoutWorker : BackgroundService
         }
 
         // 5. Tự động hoàn tất các đơn con đã giao (Delivered) quá thời hạn khiếu nại (mặc định 3 ngày / 4320 phút)
-        try
+        if (includeDeliveredAutoComplete)
         {
-            var autoCompleteMinutes = configuration?.GetValue<int>("OrderLifecycle:AutoCompleteDeliveredMinutes") ?? 4320;
-            if (autoCompleteMinutes <= 0)
+            try
             {
-                autoCompleteMinutes = 4320;
+                await DeliveredAutoCompleteWorker.ProcessDeliveredSubOrdersAsync(_serviceProvider, _logger, ct);
             }
-
-            var deliveryCutoff = now.AddMinutes(-autoCompleteMinutes);
-
-            var deliveredSubOrders = await dbContext.SubOrders
-                .Include(s => s.Items)
-                .Include(s => s.Order!)
-                    .ThenInclude(o => o.SubOrders)
-                .Where(s => s.Status == SubOrderStatus.Delivered && s.DeliveredAt.HasValue && s.DeliveredAt.Value <= deliveryCutoff)
-                .OrderBy(s => s.DeliveredAt)
-                .Take(50)
-                .ToListAsync(ct);
-
-            if (deliveredSubOrders.Count > 0)
+            catch (Exception ex)
             {
-                _logger.LogInformation("[PaymentTimeoutWorker] Found {Count} delivered SubOrders past {Minutes}m inspection window to auto-complete.", deliveredSubOrders.Count, autoCompleteMinutes);
-
-                foreach (var so in deliveredSubOrders)
-                {
-                    so.Status = SubOrderStatus.Completed;
-                    so.CompletedAt = now;
-                    so.UpdatedAt = now;
-
-                    dbContext.OrderStatusHistories.Add(new OrderStatusHistory
-                    {
-                        Id = Guid.NewGuid(),
-                        SubOrderId = so.Id,
-                        FromStatus = SubOrderStatus.Delivered,
-                        ToStatus = SubOrderStatus.Completed,
-                        ActorRole = OrderActorRole.System,
-                        Reason = "Order automatically completed after delivery grace period.",
-                        CreatedAt = now
-                    });
-
-                    // Giải ngân Escrow sang ví người bán (bỏ qua nếu COD)
-                    bool autoSettled = so.PaymentMethod == PaymentMethod.Cod;
-                    if ((walletClient != null || settlementService != null) && so.PaymentMethod != PaymentMethod.Cod
-                        && (so.SellerReceiveAmount > 0m || (settlementService != null && so.SettlementProtocolVersion >= 2 && so.TotalAmount > 0m)))
-                    {
-                        try
-                        {
-                            var settled = settlementService != null
-                                ? await settlementService.SettleSubOrderAsync(so, ct)
-                                : await walletClient!.SettleSellerSubOrderAsync(
-                                    so.Id,
-                                    so.SellerId,
-                                    so.SellerReceiveAmount,
-                                    idempotencyKey: $"settle-auto-{so.Id}",
-                                    cancellationToken: ct);
-
-                            if (settled)
-                            {
-                                autoSettled = true;
-                                _logger.LogInformation("[PaymentTimeoutWorker] Auto-completed SubOrder '{SubOrderId}' escrow settled successfully. Amount: {Amount}", so.Id, so.SellerReceiveAmount);
-                            }
-                            else
-                            {
-                                _logger.LogWarning("[PaymentTimeoutWorker] Auto-completed SubOrder '{SubOrderId}' settlement returned false.", so.Id);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogError(ex, "[PaymentTimeoutWorker] Failed to settle seller escrow for auto-completed SubOrder '{SubOrderId}'.", so.Id);
-                        }
-                    }
-                    so.IsEscrowSettled = autoSettled;
-
-                    OrderCompletionNotices.Enqueue(dbContext, notificationSettings, so);
-                    if (autoSettled && so.PaymentMethod != PaymentMethod.Cod && so.SellerReceiveAmount > 0m)
-                    {
-                        OrderSettlementNotices.Enqueue(dbContext, notificationSettings, so, so.SellerReceiveAmount);
-                    }
-
-                    // Thưởng điểm uy tín Seller (+1)
-                    if (userClient != null)
-                    {
-                        try
-                        {
-                            await userClient.AdjustReputationAsync(new ReputationAdjustRequest(
-                                UserId: so.SellerId,
-                                TargetRole: "Seller",
-                                PartnerUserId: so.BuyerId,
-                                ScoreDelta: 1,
-                                Reason: "OrderCompleted",
-                                ReferenceType: "Order",
-                                ReferenceId: so.SubOrderNo,
-                                Note: $"Auto-completion reward for sub-order {so.SubOrderNo}."
-                            ), ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "[PaymentTimeoutWorker] Failed to adjust reputation for Seller '{SellerId}' on auto-completed SubOrder '{SubOrderId}'.", so.SellerId, so.Id);
-                        }
-                    }
-
-                    // Đồng bộ dữ liệu sang Catalog để mở quyền đánh giá sản phẩm
-                    if (catalogClient != null && so.Items.Count > 0)
-                    {
-                        try
-                        {
-                            var productIds = so.Items.Select(i => i.ProductId);
-                            await catalogClient.SyncPurchasesBatchAsync(so.BuyerId, so.Id, productIds, now, ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "[PaymentTimeoutWorker] Failed to sync purchases to Catalog for auto-completed SubOrder '{SubOrderId}'.", so.Id);
-                        }
-                    }
-
-                    // Đồng bộ trạng thái master order nếu tất cả đơn con đã Completed hoặc Cancelled
-                    if (so.Order != null && so.Order.SubOrders.All(s => s.Id == so.Id || s.Status == SubOrderStatus.Completed || s.Status == SubOrderStatus.Cancelled))
-                    {
-                        so.Order.Status = OrderStatus.Completed;
-                        so.Order.UpdatedAt = now;
-                    }
-                }
-
-                await dbContext.SaveChangesAsync(ct);
-                _logger.LogInformation("[PaymentTimeoutWorker] Successfully processed auto-completion for {Count} delivered SubOrders.", deliveredSubOrders.Count);
+                _logger.LogError(ex, "[PaymentTimeoutWorker] Error during auto-completion sweep of delivered SubOrders.");
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "[PaymentTimeoutWorker] Error during auto-completion sweep of delivered SubOrders.");
-        }
 
-        // 5. Quét bù đối soát hoàn tiền bị treo (Self-healing requested refunds)
+        // 6. Quét bù đối soát hoàn tiền bị treo (Self-healing requested refunds)
         await ReconcilePendingRefundsAsync(dbContext, walletClient, ct);
 
         // 6. Quét bù đối soát giải ngân Escrow cho Shop (Self-healing unsettled seller escrow)
