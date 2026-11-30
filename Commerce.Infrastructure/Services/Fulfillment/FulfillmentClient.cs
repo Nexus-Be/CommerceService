@@ -274,10 +274,12 @@ public sealed class FulfillmentClient : IFulfillmentClient
 
         try
         {
-            var response = await _httpClient.PostAsJsonAsync("api/v1/internal/inventories/reservations/batch-release", new
+            var payload = new
             {
-                orderIds
-            }, JsonOptions, ct);
+                referenceIds = orderIds.Select(id => id.ToString()).ToList(),
+                reason = "PaymentTimeout"
+            };
+            var response = await _httpClient.PostAsJsonAsync("api/v1/internal/inventories/reservations/batch-release", payload, JsonOptions, ct);
 
             if (response.IsSuccessStatusCode)
             {

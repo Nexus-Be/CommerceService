@@ -84,7 +84,21 @@ public class FulfillmentClientTests
             Content = new StringContent(JsonSerializer.Serialize(responsePayload), System.Text.Encoding.UTF8, "application/json")
         };
 
-        var (client, mockHandler) = CreateClientWithMockHandler(httpResponse);
+        string? capturedBody = null;
+        var mockHandler = new Mock<HttpMessageHandler>();
+        mockHandler.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Returns<HttpRequestMessage, CancellationToken>(async (req, ct) =>
+            {
+                capturedBody = await req.Content!.ReadAsStringAsync(ct);
+                return httpResponse;
+            });
+
+        var httpClient = new HttpClient(mockHandler.Object) { BaseAddress = new Uri("http://localhost:8006/") };
+        var client = new FulfillmentClient(httpClient, NullLogger<FulfillmentClient>.Instance);
 
         // Act
         var result = await client.BatchReleaseStockAsync(orderIds, CancellationToken.None);
@@ -97,7 +111,7 @@ public class FulfillmentClientTests
         result.SucceededOrderIds.Should().Contain(order2);
         result.FailedOrderIds.Should().BeEmpty();
 
-        // Verify exact route
+        // Verify exact route and Fulfillment BatchReleaseReservationsRequest payload
         mockHandler.Protected().Verify(
             "SendAsync",
             Times.Once(),
@@ -105,6 +119,9 @@ public class FulfillmentClientTests
                 req.Method == HttpMethod.Post &&
                 req.RequestUri!.ToString().Contains("api/v1/internal/inventories/reservations/batch-release")),
             ItExpr.IsAny<CancellationToken>());
+        capturedBody.Should().NotBeNull();
+        capturedBody.Should().Contain("referenceIds");
+        capturedBody.Should().Contain("PaymentTimeout");
     }
 
     [Fact]
