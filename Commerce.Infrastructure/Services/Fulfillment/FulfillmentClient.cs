@@ -583,6 +583,15 @@ public sealed class FulfillmentClient : IFulfillmentClient
                 {
                     throw new CommerceDomainException("SELLER_WAREHOUSE_INCOMPLETE", "The seller's warehouse has no pickup location yet, so no shipment can be created. Complete the warehouse address, then retry.", 422);
                 }
+                var errorCode = ReadErrorCode(errorBody);
+                if (errorCode == "SELLER_WAREHOUSE_PHONE_INVALID")
+                {
+                    throw new CommerceDomainException(errorCode, "Update the pickup phone number in the seller's warehouse settings before retrying.", 422);
+                }
+                if (errorCode == "SHIPMENT_PHONE_INVALID")
+                {
+                    throw new CommerceDomainException(errorCode, "The carrier rejected a phone number. Check the warehouse pickup and delivery contact numbers before retrying.", 422);
+                }
 
                 throw new CommerceDomainException("SHIPMENT_CREATION_REJECTED", "The carrier shipment request was rejected by the fulfillment service.", 422);
             }

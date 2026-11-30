@@ -146,4 +146,17 @@ public class FulfillmentClientWarehouseTests
 
         (await act.Should().ThrowAsync<CommerceDomainException>()).Which.ErrorCode.Should().Be("SHIPMENT_CREATION_REJECTED");
     }
+
+    [Theory]
+    [InlineData("SELLER_WAREHOUSE_PHONE_INVALID")]
+    [InlineData("SHIPMENT_PHONE_INVALID")]
+    public async Task CreateShipment_PreservesActionablePhoneError(string code)
+    {
+        var act = () => CreateClient(HttpStatusCode.UnprocessableEntity, $"{{\"errorCode\":\"{code}\"}}")
+            .CreateShipmentAsync(Create());
+
+        var exception = (await act.Should().ThrowAsync<CommerceDomainException>()).Which;
+        exception.ErrorCode.Should().Be(code);
+        exception.StatusCode.Should().Be(422);
+    }
 }
