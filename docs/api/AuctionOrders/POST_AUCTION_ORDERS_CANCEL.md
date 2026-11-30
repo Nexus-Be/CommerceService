@@ -66,3 +66,8 @@ Không có (Phương thức không yêu cầu body payload).
 - [x] **Api:** Thin Controller đã ghép cặp 1-to-1, trả DTO thuần.
 - [x] **Tests:** Đã viết unit/integration tests bao phủ luồng chính và mã lỗi.
 - [x] **Verify:** `dotnet build Commerce.sln -c Release` vượt qua 100% với 0 lỗi.
+
+
+Nếu buyer hủy đơn đấu giá đang chờ thanh toán, Commerce lưu việc hủy cùng sự kiện thanh toán
+`Failed` trên lịch sử trạng thái trước khi báo Auction. Worker gửi lại sự kiện chưa xác nhận.
+Auction áp dụng quy tắc cọc và mời người xếp sau đủ điều kiện theo luồng thanh toán không hoàn tất.

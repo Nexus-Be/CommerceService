@@ -1304,7 +1304,7 @@ public class AuctionOrderService : IAuctionOrderService
         auctionOrder.Status = SubOrderStatus.Cancelled;
         auctionOrder.CancelledAt = now;
 
-        _dbContext.OrderStatusHistories.Add(new OrderStatusHistory
+        var history = new OrderStatusHistory
         {
             Id = Guid.NewGuid(),
             AuctionOrderId = auctionOrder.Id,
@@ -1313,10 +1313,28 @@ public class AuctionOrderService : IAuctionOrderService
             ChangedBy = currentUserId,
             ActorRole = isAdminOrStaff ? OrderActorRole.SupportStaff : OrderActorRole.Buyer,
             Reason = $"Auction order cancelled. Reason: {request.Reason ?? "Cancelled by buyer"}",
-            CreatedAt = now
-        });
+            CreatedAt = now,
+            AuctionCallbackStatus = !isAdminOrStaff && fromStatus == SubOrderStatus.PendingPayment ? "Failed" : null
+        };
+        _dbContext.OrderStatusHistories.Add(history);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+        if (history.AuctionCallbackStatus is not null)
+        {
+            try
+            {
+                if (await _auctionClient.NotifyPaymentStatusAsync(
+                    auctionOrder.AuctionId, AuctionPaymentCallbackFactory.Build(auctionOrder, history), cancellationToken))
+                {
+                    history.AuctionCallbackSentAt = DateTimeOffset.UtcNow;
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "[AuctionOrder] Pending cancellation callback will retry for order {OrderId}.", auctionOrder.Id);
+            }
+        }
 
         return new CancelAuctionOrderResponse(
             AuctionOrderId: auctionOrder.Id,
