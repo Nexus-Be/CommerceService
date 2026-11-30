@@ -1940,12 +1940,12 @@ public sealed class OrderService : IOrderService
 
         OrderBuyerCancellationNotices.Enqueue(_dbContext, _notificationSettings, subOrder, previousStatus, request.ReasonNote);
 
-        var refundableItemsAmount = Math.Max(0m, subOrder.TotalAmount - subOrder.ShippingFeeAmount);
+        var refundableTotal = Math.Max(0m, subOrder.TotalAmount);
         decimal refundAmount = 0m;
         OrderRefund? refund = null;
-        if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && refundableItemsAmount > 0)
+        if (wasPaid && IsPrepaidOnlinePayment(subOrder.PaymentMethod) && refundableTotal > 0)
         {
-            refundAmount = refundableItemsAmount;
+            refundAmount = refundableTotal;
             refund = new OrderRefund
             {
                 Id = Guid.NewGuid(),

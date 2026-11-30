@@ -56,7 +56,9 @@ public sealed record CancelSubOrderRequest(
   "cancelledAt": "2026-11-28T07:00:00+00:00",
   "refundAmount": 430000,
   "inventoryReleased": true,
-  "carrierShipmentCancelled": false
+  "carrierShipmentCancelled": false,
+  "refundStatus": "Completed",
+  "refundTransactionId": "02000000-0000-0000-0000-000000000002"
 }
 ```
 
@@ -77,10 +79,10 @@ public sealed record CancelSubOrderRequest(
 ### 5.1 Các bước thực thi nghiệp vụ (Execution Flow Plan)
 1. **Bước 1:** Xác minh quyền sở hữu của Buyer và kiểm tra trạng thái đơn con chỉ cho phép hủy khi `(Status == PendingPayment || Status == Paid) && !SellerAcceptedAt.HasValue && string.IsNullOrWhiteSpace(TrackingCode)`.
 2. **Bước 2:** Chuyển `SubOrder.Status` sang `Cancelled`, ghi `OrderCancellation` và `OrderStatusHistory`.
-3. **Bước 3:** Nếu đơn con đã thanh toán qua Ví (`wasPaid && PaymentMethod == Wallet && TotalAmount > 0`), hoàn trả chính xác `SubOrder.TotalAmount` (đã trừ Product, Shop, System discounts và cộng phí ship) vào ví qua `RefundSubOrderPaymentAsync`; bỏ qua hoàn ví đối với COD hoặc `PendingPayment`.
+3. **Bước 3:** Nếu đơn con đã thanh toán qua Ví Nexus hoặc Stripe và `TotalAmount > 0`, hoàn trả chính xác `SubOrder.TotalAmount` (đã trừ Product, Shop, System discounts và cộng phí ship) vào ví qua `RefundSubOrderPaymentAsync`; bỏ qua hoàn ví đối với COD hoặc `PendingPayment`.
 4. **Bước 4:** Nếu `SubsidyState == Held`, giải phóng phần giữ ngân sách trợ giá sàn (fail-safe); giải phóng voucher (`DiscountCodeUsages`) và hoàn tồn kho của đơn con.
 5. **Bước 5:** Đồng bộ đơn cha: nếu tất cả đơn con đều `Cancelled`, chuyển `Order.Status = Cancelled`; nếu `Order.Status == PendingPayment`, cập nhật `Order.TotalAmount` bằng tổng `TotalAmount` các đơn con chưa hủy để `RepayOrderAsync` chỉ thanh toán phần còn lại.
-6. **Bước 6:** Trả về `200 OK` với `CancelSubOrderResponse`.
+6. **Bước 6:** Trả về `200 OK` với `CancelSubOrderResponse`. Đơn đã hủy có thể có khoản hoàn `WalletPending` trong lúc chờ Wallet. Khoản hoàn thành công có mã giao dịch để tra cứu trong Ví Nexus.
 
 ### 5.2 Checklist hoàn thành
 - [x] **Pre-Code:** Đã đối soát code có sẵn trong CommerceService để tái sử dụng DTO/Enum/Naming.
