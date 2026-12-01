@@ -2459,6 +2459,7 @@ public sealed class OrderService : IOrderService
         so.Status = SubOrderStatus.Completed;
         so.CompletedAt = completedAt;
         so.UpdatedAt = completedAt;
+        OrderCompletionReputation.Queue(_dbContext, so);
 
         bool settled = false;
         if (so.PaymentMethod == PaymentMethod.Cod)
@@ -2494,28 +2495,6 @@ public sealed class OrderService : IOrderService
 
         so.IsEscrowSettled = settled;
 
-        // TỰ ĐỘNG CỘNG ĐIỂM UY TÍN CHO SELLER (INT-07)
-        if (_userClient != null)
-        {
-            try
-            {
-                await _userClient.AdjustReputationAsync(new ReputationAdjustRequest(
-                    UserId: so.SellerId,
-                    TargetRole: "Seller",
-                    PartnerUserId: so.BuyerId,
-                    ScoreDelta: 1,
-                    Reason: "OrderCompleted",
-                    ReferenceType: "Order",
-                    ReferenceId: so.SubOrderNo,
-                    Note: $"Reward for successfully completed sub-order {so.SubOrderNo}."
-                ), ct);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to adjust reputation for Seller '{SellerId}' on sub-order '{SubOrderId}'.", so.SellerId, so.Id);
-            }
-        }
-
         // TỰ ĐỘNG ĐỒNG BỘ ĐƠN MUA HÀNG SANG CATALOG SERVICE ĐỂ MỞ QUYỀN ĐÁNH GIÁ (INT-08)
         if (_catalogClient != null && so.Items.Count > 0)
         {
@@ -2546,6 +2525,8 @@ public sealed class OrderService : IOrderService
         }
 
         await _dbContext.SaveChangesAsync(ct);
+
+        await OrderCompletionReputation.TryAwardAsync(_dbContext, _userClient, so, _logger, ct);
 
         return new ConfirmReceiptResponse(
             SubOrderId: so.Id,
@@ -2582,6 +2563,7 @@ public sealed class OrderService : IOrderService
 
         var completedAt = DateTimeOffset.UtcNow;
         var completedSubOrderIds = new List<Guid>();
+        var newlyCompletedSubOrders = new List<SubOrder>();
 
         foreach (var so in order.SubOrders)
         {
@@ -2595,6 +2577,8 @@ public sealed class OrderService : IOrderService
                 so.Status = SubOrderStatus.Completed;
                 so.CompletedAt = completedAt;
                 so.UpdatedAt = completedAt;
+                newlyCompletedSubOrders.Add(so);
+                OrderCompletionReputation.Queue(_dbContext, so);
 
                 bool subOrderSettled = false;
                 if (so.PaymentMethod == PaymentMethod.Cod)
@@ -2624,27 +2608,6 @@ public sealed class OrderService : IOrderService
 
             completedSubOrderIds.Add(so.Id);
 
-            if (_userClient != null)
-            {
-                try
-                {
-                    await _userClient.AdjustReputationAsync(new ReputationAdjustRequest(
-                        UserId: so.SellerId,
-                        TargetRole: "Seller",
-                        PartnerUserId: order.BuyerId,
-                        ScoreDelta: 1,
-                        Reason: "OrderCompleted",
-                        ReferenceType: "Order",
-                        ReferenceId: so.SubOrderNo,
-                        Note: $"Reward for successfully completed order {so.SubOrderNo}."
-                    ), ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to adjust reputation for Seller '{SellerId}' on order complete.", so.SellerId);
-                }
-            }
-
             // TỰ ĐỘNG ĐỒNG BỘ ĐƠN MUA HÀNG SANG CATALOG SERVICE ĐỂ MỞ QUYỀN ĐÁNH GIÁ (INT-08)
             if (_catalogClient != null && so.Items.Count > 0)
             {
@@ -2662,6 +2625,11 @@ public sealed class OrderService : IOrderService
 
         order.Status = OrderStatus.Completed;
         await _dbContext.SaveChangesAsync(ct);
+
+        foreach (var subOrder in newlyCompletedSubOrders)
+        {
+            await OrderCompletionReputation.TryAwardAsync(_dbContext, _userClient, subOrder, _logger, ct);
+        }
 
         var orderNo = $"ORD-{order.Id.ToString()[..8].ToUpperInvariant()}";
         return new OrderCompleteResponse(

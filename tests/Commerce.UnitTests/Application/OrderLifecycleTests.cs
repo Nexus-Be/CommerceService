@@ -861,6 +861,8 @@ public class OrderLifecycleTests : IDisposable
         var sellerId = Guid.NewGuid();
         var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Delivered);
 
+        subOrder.SellerReceiveAmount = 200_000m;
+        await _dbContext.SaveChangesAsync();
         var service = CreateOrderService();
 
         // Act
@@ -878,7 +880,12 @@ public class OrderLifecycleTests : IDisposable
         updatedSubOrder!.Status.Should().Be(SubOrderStatus.Completed);
 
         _mockUserClient.Verify(u => u.AdjustReputationAsync(
-            It.Is<ReputationAdjustRequest>(r => r.UserId == sellerId && r.ScoreDelta == 1 && r.Reason == "OrderCompleted"),
+            It.Is<ReputationAdjustRequest>(r => r.UserId == sellerId && r.TargetRole == "Seller" &&
+                r.ScoreDelta == 1 && r.Reason == "OrderCompleted" && r.ReferenceId == subOrder.SubOrderNo),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _mockUserClient.Verify(u => u.AdjustReputationAsync(
+            It.Is<ReputationAdjustRequest>(r => r.UserId == buyerId && r.TargetRole == "Buyer" &&
+                r.ScoreDelta == 1 && r.Reason == "OrderCompleted" && r.ReferenceId == subOrder.SubOrderNo),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -951,6 +958,8 @@ public class OrderLifecycleTests : IDisposable
         var sellerId = Guid.NewGuid();
         var (order, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Delivered);
 
+        subOrder.SellerReceiveAmount = 200_000m;
+        await _dbContext.SaveChangesAsync();
         var service = CreateOrderService();
 
         // Act
@@ -964,7 +973,47 @@ public class OrderLifecycleTests : IDisposable
         updatedOrder!.Status.Should().Be(OrderStatus.Completed);
 
         _mockUserClient.Verify(u => u.AdjustReputationAsync(
-            It.Is<ReputationAdjustRequest>(r => r.UserId == sellerId && r.ScoreDelta == 1 && r.Reason == "OrderCompleted"),
+            It.Is<ReputationAdjustRequest>(r => r.UserId == sellerId && r.TargetRole == "Seller" &&
+                r.ScoreDelta == 1 && r.Reason == "OrderCompleted" && r.ReferenceId == subOrder.SubOrderNo),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _mockUserClient.Verify(u => u.AdjustReputationAsync(
+            It.Is<ReputationAdjustRequest>(r => r.UserId == buyerId && r.TargetRole == "Buyer" &&
+                r.ScoreDelta == 1 && r.Reason == "OrderCompleted" && r.ReferenceId == subOrder.SubOrderNo),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ConfirmReceipt_ShouldRetryRewardsAndOnlyRewardSellerAfterPayout()
+    {
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var (_, subOrder) = await SeedOrderWithSubOrderAsync(buyerId, sellerId, OrderStatus.Paid, SubOrderStatus.Delivered);
+        subOrder.SellerReceiveAmount = 200_000m;
+        await _dbContext.SaveChangesAsync();
+        _mockWalletClient.Setup(w => w.SettleSellerSubOrderAsync(
+                subOrder.Id, sellerId, subOrder.SellerReceiveAmount, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockUserClient.SetupSequence(u => u.AdjustReputationAsync(
+                It.Is<ReputationAdjustRequest>(r => r.TargetRole == "Buyer"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ReputationAdjustResponse?)null)
+            .ReturnsAsync(new ReputationAdjustResponse(buyerId, "Buyer", false, false, 65, 66, 1, "Standard"));
+
+        var receipt = await CreateOrderService().BuyerConfirmSubOrderReceiptAsync(buyerId, subOrder.Id);
+        receipt.EscrowSettled.Should().BeFalse();
+
+        await OrderCompletionReputation.RetryPendingAsync(_dbContext, _mockUserClient.Object, _mockLogger.Object, CancellationToken.None);
+        _mockUserClient.Verify(u => u.AdjustReputationAsync(
+            It.Is<ReputationAdjustRequest>(r => r.TargetRole == "Seller"), It.IsAny<CancellationToken>()), Times.Never);
+
+        subOrder.IsEscrowSettled = true;
+        await _dbContext.SaveChangesAsync();
+        await OrderCompletionReputation.RetryPendingAsync(_dbContext, _mockUserClient.Object, _mockLogger.Object, CancellationToken.None);
+        await OrderCompletionReputation.RetryPendingAsync(_dbContext, _mockUserClient.Object, _mockLogger.Object, CancellationToken.None);
+
+        _mockUserClient.Verify(u => u.AdjustReputationAsync(
+            It.Is<ReputationAdjustRequest>(r => r.TargetRole == "Buyer"), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _mockUserClient.Verify(u => u.AdjustReputationAsync(
+            It.Is<ReputationAdjustRequest>(r => r.TargetRole == "Seller" && r.UserId == sellerId && r.ReferenceId == subOrder.SubOrderNo),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 

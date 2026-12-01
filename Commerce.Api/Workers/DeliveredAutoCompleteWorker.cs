@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Commerce.Application.Interfaces;
+using Commerce.Application.Services.Order;
 using Commerce.Application.Services.Order.NotificationNotices;
 using Commerce.Domain.Entities;
 using Commerce.Domain.Enums;
@@ -120,6 +121,7 @@ public sealed class DeliveredAutoCompleteWorker : BackgroundService
             so.Status = SubOrderStatus.Completed;
             so.CompletedAt = now;
             so.UpdatedAt = now;
+            OrderCompletionReputation.Queue(dbContext, so);
 
             dbContext.OrderStatusHistories.Add(new OrderStatusHistory
             {
@@ -185,31 +187,6 @@ public sealed class DeliveredAutoCompleteWorker : BackgroundService
                 OrderSettlementNotices.Enqueue(dbContext, notificationSettings, so, so.SellerReceiveAmount);
             }
 
-            if (userClient != null)
-            {
-                try
-                {
-                    await userClient.AdjustReputationAsync(new ReputationAdjustRequest(
-                        UserId: so.SellerId,
-                        TargetRole: "Seller",
-                        PartnerUserId: so.BuyerId,
-                        ScoreDelta: 1,
-                        Reason: "OrderCompleted",
-                        ReferenceType: "Order",
-                        ReferenceId: so.SubOrderNo,
-                        Note: $"Auto-completion reward for sub-order {so.SubOrderNo}."
-                    ), ct);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogWarning(
-                        ex,
-                        "[DeliveredAutoCompleteWorker] Failed to adjust reputation for Seller '{SellerId}' on auto-completed SubOrder '{SubOrderId}'.",
-                        so.SellerId,
-                        so.Id);
-                }
-            }
-
             if (catalogClient != null && so.Items.Count > 0)
             {
                 try
@@ -239,6 +216,11 @@ public sealed class DeliveredAutoCompleteWorker : BackgroundService
         }
 
         await dbContext.SaveChangesAsync(ct);
+        foreach (var subOrder in deliveredSubOrders)
+        {
+            await OrderCompletionReputation.TryAwardAsync(dbContext, userClient, subOrder, logger, ct);
+        }
+
         logger.LogInformation(
             "[DeliveredAutoCompleteWorker] Successfully auto-completed {Count} delivered SubOrders.",
             deliveredSubOrders.Count);

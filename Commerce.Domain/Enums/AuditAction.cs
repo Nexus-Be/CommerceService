@@ -12,5 +12,8 @@ public enum AuditAction
     InvoiceGenerate = 7,
     DiscountStatusChange = 8,
     DiscountDelete = 9,
-    PlatformFeeUpdate = 10
+    PlatformFeeUpdate = 10,
+    SubOrderReputationQueued = 11,
+    BuyerCompletionReputationConfirmed = 12,
+    SellerCompletionReputationConfirmed = 13
 }

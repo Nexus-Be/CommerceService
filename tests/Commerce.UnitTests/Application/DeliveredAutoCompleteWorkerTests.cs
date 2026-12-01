@@ -205,6 +205,12 @@ public sealed class DeliveredAutoCompleteWorkerTests : IDisposable
                 It.Is<ReputationAdjustRequest>(r => r.UserId == sellerId && r.ScoreDelta == 1),
                 It.IsAny<CancellationToken>()),
             Times.Once);
+        _mockUserClient.Verify(
+            u => u.AdjustReputationAsync(
+                It.Is<ReputationAdjustRequest>(r => r.UserId == buyerId && r.TargetRole == "Buyer" &&
+                    r.ScoreDelta == 1 && r.ReferenceId == updatedExpired.SubOrderNo),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         _mockCatalogClient.Verify(
             c => c.SyncPurchasesBatchAsync(buyerId, expiredSubId, It.IsAny<IEnumerable<Guid>>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()),
             Times.Once);

@@ -693,6 +693,7 @@ public sealed class PaymentTimeoutWorker : BackgroundService
 
         // 6. Quét bù đối soát giải ngân Escrow cho Shop (Self-healing unsettled seller escrow)
         await ReconcileUnsettledEscrowsAsync(dbContext, walletClient, ct, settlementService);
+        await OrderCompletionReputation.RetryPendingAsync(dbContext, userClient, _logger, ct);
     }
 
     /// <summary>
