@@ -62,7 +62,7 @@ Wallet owns the budget (second admin approves; per-order cap, daily and total li
 
 | Key | Default | Meaning |
 |---|---|---|
-| `Settlement:ProtocolVersion` | `1` | Protocol given to **new** orders (`SubOrders.SettlementProtocolVersion`, `AuctionOrders.SettlementProtocolVersion`). Set `2` at the cutover |
+| `Settlement:ProtocolVersion` | `2` | Protocol given to **new** orders (`SubOrders.SettlementProtocolVersion`, `AuctionOrders.SettlementProtocolVersion`). Enable Wallet V2 before deploying Commerce |
 | `Settlement:LegacyV1Enabled` | `true` | While `true`, orders on V1 are still paid by the legacy route. Set `false` at the cutover: unpaid V1 orders then continue only through V2 |
 
 Wallet: `ReleaseFeatures:OrderSettlementV2Enabled` (V2 payout and subsidy hold) and `ReleaseFeatures:LegacyCommerceSettlementEnabled` (closes only

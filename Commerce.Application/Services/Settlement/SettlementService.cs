@@ -35,7 +35,7 @@ public sealed class SettlementService : ISettlementService
     }
 
     public int NewOrderProtocolVersion =>
-        int.TryParse(_configuration["Settlement:ProtocolVersion"], out var version) ? Math.Clamp(version, 1, 2) : 1;
+        int.TryParse(_configuration["Settlement:ProtocolVersion"], out var version) ? Math.Clamp(version, 1, 2) : 2;
 
     /// <summary>While true the legacy (V1) payout route is still used for orders that are on V1. Turn it off at the V2 cutover.</summary>
     private bool LegacyV1Enabled =>
