@@ -90,3 +90,5 @@ public sealed record CreateOrderRequest(
 - [x] **Api:** Thin Controller đã ghép cặp 1-to-1, trả DTO thuần.
 - [x] **Tests:** Đã viết unit/integration tests bao phủ luồng chính và mã lỗi.
 - [x] **Verify:** `dotnet build Commerce.sln -c Release` vượt qua 100% với 0 lỗi.
+
+Voucher sàn trên đơn trả trước dùng quyết toán V2. Checkout giữ lượt dùng voucher theo quy tắc hiện hành. Trợ giá được ghi nhận khi quyết toán đơn.

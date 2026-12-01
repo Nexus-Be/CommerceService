@@ -883,7 +883,7 @@ public class OrderCheckoutTests : IDisposable
         Note: null);
 
     [Fact]
-    public async Task CreateOrderAsync_V2_ShouldReserveThePlatformSubsidyPerSubOrder_AndMarkItHeld()
+    public async Task CreateOrderAsync_V2_ShouldApplyThePlatformVoucherWithoutHoldingABudget()
     {
         var (service, buyerId, quote, settlement) = await V2PlatformVoucherQuoteAsync();
 
@@ -892,31 +892,13 @@ public class OrderCheckoutTests : IDisposable
         var sub = await _dbContext.SubOrders.SingleAsync(s => s.OrderId == order.OrderId);
         sub.SettlementProtocolVersion.Should().Be(2);
         sub.SystemDiscountAmount.Should().Be(10000m);
-        sub.SubsidyState.Should().Be(SubsidyState.Held);
-        settlement.Verify(s => s.HoldSubsidyAsync(order.OrderId, sub.Id, 10000m, It.IsAny<CancellationToken>()), Times.Once);
+        sub.SubsidyState.Should().Be(SubsidyState.None);
+        settlement.Verify(s => s.HoldSubsidyAsync(order.OrderId, sub.Id, 10000m, It.IsAny<CancellationToken>()), Times.Never);
         _mockWalletClient.Verify(w => w.PayOrderAsync(order.OrderId, buyerId, It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task CreateOrderAsync_V2_ShouldRefuseWithoutChargingAnything_WhenTheBudgetCannotCoverTheDiscount()
-    {
-        var (service, buyerId, quote, _) = await V2PlatformVoucherQuoteAsync(settlement =>
-            settlement.Setup(s => s.HoldSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
-                .ThrowsAsync(new CommerceDomainException("VOUCHER_BUDGET_EXHAUSTED", "Please request a new quote.", 409)));
-
-        var act = () => service.CreateOrderAsync(buyerId, WalletCreateRequest(quote.QuoteId), CancellationToken.None);
-
-        (await act.Should().ThrowAsync<CommerceDomainException>()).Which.ErrorCode.Should().Be("VOUCHER_BUDGET_EXHAUSTED");
-        _mockWalletClient.Verify(w => w.PayOrderAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        _mockFulfillmentClient.Verify(f => f.ReleaseStockAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
-        (await _dbContext.SubOrders.CountAsync()).Should().Be(0);
-        // Nothing is left waiting to be saved either: releasing the voucher reservations saves the unit of work, and must not persist the refused order.
-        _dbContext.ChangeTracker.Entries<SubOrder>().Should().BeEmpty();
-        _dbContext.ChangeTracker.Entries<Order>().Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task CreateOrderAsync_V2_ShouldGiveTheSubsidyBack_WhenThePaymentFailsDefinitively()
+    public async Task CreateOrderAsync_V2_ShouldKeepBudgetUntouched_WhenThePaymentFailsDefinitively()
     {
         var (service, buyerId, quote, settlement) = await V2PlatformVoucherQuoteAsync();
         _mockWalletClient
@@ -926,12 +908,12 @@ public class OrderCheckoutTests : IDisposable
         var act = () => service.CreateOrderAsync(buyerId, WalletCreateRequest(quote.QuoteId), CancellationToken.None);
 
         await act.Should().ThrowAsync<CommerceDomainException>();
-        settlement.Verify(s => s.HoldSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), 10000m, It.IsAny<CancellationToken>()), Times.Once);
-        settlement.Verify(s => s.ReleaseSubsidyAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        settlement.Verify(s => s.HoldSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), 10000m, It.IsAny<CancellationToken>()), Times.Never);
+        settlement.Verify(s => s.ReleaseSubsidyAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
-    public async Task CreateOrderAsync_ShouldStayOnProtocolV1AndSkipTheBudget_WhenTheSettlementServiceSaysV1()
+    public async Task CreateOrderAsync_WithPlatformVoucher_ShouldUseV2EvenWhenTheDefaultIsV1()
     {
         var buyerId = Guid.NewGuid();
         var sellerId = Guid.NewGuid();
@@ -943,7 +925,7 @@ public class OrderCheckoutTests : IDisposable
 
         var order = await service.CreateOrderAsync(buyerId, WalletCreateRequest(quote.QuoteId), CancellationToken.None);
 
-        (await _dbContext.SubOrders.SingleAsync(s => s.OrderId == order.OrderId)).SettlementProtocolVersion.Should().Be(1);
+        (await _dbContext.SubOrders.SingleAsync(s => s.OrderId == order.OrderId)).SettlementProtocolVersion.Should().Be(2);
         settlement.Verify(s => s.HoldSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 

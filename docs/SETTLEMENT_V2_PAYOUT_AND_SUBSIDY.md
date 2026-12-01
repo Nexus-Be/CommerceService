@@ -44,19 +44,12 @@ and `SubOrders.PlatformFeePercent` / `AuctionOrders.PlatformFeePercent` keep it.
 5. `SettlementRetryWorker` (every minute) retries due snapshots and releases the subsidy of cancelled or refunded sub-orders. A stuck payout never
    occupies one of the 50 slots of a scan (payout scans exclude `NeedsFinance` and not-yet-due snapshots).
 
-## Platform voucher budget
+## Platform voucher subsidy
 
-Wallet owns the budget (second admin approves; per-order cap, daily and total limits). For a wallet order on protocol V2 with a platform discount,
-`OrderService` reserves the subsidy per sub-order after stock is held and before the buyer pays:
+New prepaid orders with a platform voucher use V2. Checkout applies voucher eligibility and redemption limits. Wallet recognizes subsidy when the order settles. Admin cash flow subtracts the subsidy from platform revenue, and the resulting balance can be negative.
 
-* No approved budget, over a cap or exhausted: 409 `VOUCHER_BUDGET_EXHAUSTED`; nothing is charged, stock and voucher reservations are released,
-  no order is left behind, and the buyer must re-quote to confirm the new total.
-* Wallet unreachable: 503 `SUBSIDY_UNAVAILABLE` (fail closed).
-* Payment fails definitively or the order cannot be saved: the held subsidies are released.
-* Cancelled or refunded before payout: the worker releases it (`SubsidyState` Held -> Released). A used subsidy cannot be released.
-* Process stopped after the hold and before the order was saved: the worker asks Wallet for holds still held after 30 minutes
-  (`GET /api/v1/internal/wallets/subsidy-holds/stale`) and releases only those whose sub-order does not exist in Commerce. A hold that
-  belongs to a saved sub-order is never released by this check. If Wallet cannot answer, nothing is released and the next minute retries.
+Existing budget reservations are consumed when settled or released when the order is cancelled or refunded. The retry worker continues to clean up orphaned reservations.
+
 
 ## Configuration
 

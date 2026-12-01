@@ -426,11 +426,15 @@ public sealed class SettlementServiceTests : IDisposable
 
     // ------------------------------------------------------------------ subsidy hold
 
-    [Fact]
-    public async Task A_budget_refusal_becomes_a_409_asking_for_a_new_quote()
+    [Theory]
+    [InlineData("SUBSIDY_BUDGET_UNAVAILABLE")]
+    [InlineData("SUBSIDY_BUDGET_EXHAUSTED")]
+    [InlineData("SUBSIDY_PER_ORDER_CAP_EXCEEDED")]
+    [InlineData("SUBSIDY_DAILY_LIMIT_EXCEEDED")]
+    public async Task A_budget_refusal_becomes_a_409_asking_for_a_new_quote(string walletErrorCode)
     {
         _wallet.Setup(w => w.HoldPlatformSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Permanent("SUBSIDY_BUDGET_EXHAUSTED"));
+            .ReturnsAsync(Permanent(walletErrorCode));
 
         var act = () => Create().HoldSubsidyAsync(Guid.NewGuid(), Guid.NewGuid(), 10_000m, default);
 
@@ -444,6 +448,23 @@ public sealed class SettlementServiceTests : IDisposable
     {
         _wallet.Setup(w => w.HoldPlatformSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(WalletCallOutcome.Transient(null, "down"));
+
+        var act = () => Create().HoldSubsidyAsync(Guid.NewGuid(), Guid.NewGuid(), 10_000m, default);
+
+        var ex = (await act.Should().ThrowAsync<CommerceDomainException>()).Which;
+        ex.ErrorCode.Should().Be("SUBSIDY_UNAVAILABLE");
+        ex.StatusCode.Should().Be(503);
+    }
+
+    [Theory]
+    [InlineData(401, "UNAUTHORIZED")]
+    [InlineData(403, "FORBIDDEN")]
+    [InlineData(404, "NOT_FOUND")]
+    [InlineData(409, "SUBSIDY_CONFLICT")]
+    public async Task A_non_budget_refusal_does_not_report_budget_exhaustion(int statusCode, string walletErrorCode)
+    {
+        _wallet.Setup(w => w.HoldPlatformSubsidyAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WalletCallOutcome(false, statusCode, walletErrorCode, null));
 
         var act = () => Create().HoldSubsidyAsync(Guid.NewGuid(), Guid.NewGuid(), 10_000m, default);
 

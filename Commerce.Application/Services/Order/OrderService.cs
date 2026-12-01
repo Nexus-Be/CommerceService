@@ -121,29 +121,6 @@ public sealed class OrderService : IOrderService
         }
     }
 
-    private async Task ReleaseHeldSubsidiesAsync(IReadOnlyCollection<SubOrder> heldSubOrders, string reason)
-    {
-        if (_settlementService == null)
-        {
-            return;
-        }
-
-        foreach (var so in heldSubOrders)
-        {
-            try
-            {
-                if (await _settlementService.ReleaseSubsidyAsync(so.Id, reason, CancellationToken.None))
-                {
-                    so.SubsidyState = SubsidyState.Released;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to release the platform subsidy of sub-order '{SubOrderId}'.", so.Id);
-            }
-        }
-    }
-
     /// <summary>Durable key of the platform fee rate in SystemSettings (the cache is only an accelerator).</summary>
     public const string PlatformFeeSettingKey = "PLATFORM_FEE_PERCENT";
 
@@ -1145,6 +1122,11 @@ public sealed class OrderService : IOrderService
                 platformMarkupPercent: platformMarkupPercent,
                 productDiscount: productDiscount);
 
+            if (IsPrepaidOnlinePayment(request.PaymentMethod) && subOrder.SystemDiscountAmount > 0m)
+            {
+                subOrder.SettlementProtocolVersion = 2;
+            }
+
             grandTotal += subOrder.TotalAmount;
 
             _dbContext.SubOrders.Add(subOrder);
@@ -1206,35 +1188,6 @@ public sealed class OrderService : IOrderService
             throw new CommerceDomainException("INSUFFICIENT_STOCK", "One or more items in the order have insufficient stock.", 400);
         }
 
-        // Platform-funded voucher discounts (protocol V2, wallet payment): the budget must cover them before the buyer pays, one reservation per
-        // sub-order. If the budget cannot cover one, nothing is charged and the buyer is asked to re-quote and confirm the new total.
-        var heldSubsidySubOrders = new List<SubOrder>();
-        if (IsPrepaidOnlinePayment(request.PaymentMethod) && _settlementService != null)
-        {
-            try
-            {
-                foreach (var so in createdSubOrders.Where(s => s.SettlementProtocolVersion >= 2 && s.SystemDiscountAmount > 0m))
-                {
-                    await _settlementService.HoldSubsidyAsync(orderId, so.Id, so.SystemDiscountAmount, ct);
-                    so.SubsidyState = SubsidyState.Held;
-                    heldSubsidySubOrders.Add(so);
-                }
-            }
-            catch
-            {
-                await ReleaseHeldSubsidiesAsync(heldSubsidySubOrders, "Order creation failed before payment");
-                await _fulfillmentClient.ReleaseStockAsync(orderId, CancellationToken.None);
-                // Releasing the voucher reservations saves the unit of work, which would also persist the order that is being refused.
-                DiscardUnsavedOrder(order, createdSubOrders, reservedUsageIds);
-                if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)
-                {
-                    await _voucherLifecycleService.ReleaseReservationsAsync(reservedUsageIds, CancellationToken.None);
-                }
-
-                throw;
-            }
-        }
-
         bool paid = false;
         string? paymentUrl = null;
 
@@ -1289,7 +1242,6 @@ public sealed class OrderService : IOrderService
                     orderId, paymentResult?.ErrorCode, paymentResult?.ErrorMessage);
 
                 await _fulfillmentClient.ReleaseStockAsync(orderId, ct);
-                await ReleaseHeldSubsidiesAsync(heldSubsidySubOrders, "Order payment failed");
 
                 if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)
                 {
@@ -1316,7 +1268,6 @@ public sealed class OrderService : IOrderService
             if (!directResult.IsSuccess || string.IsNullOrWhiteSpace(directResult.PaymentUrl))
             {
                 await _fulfillmentClient.ReleaseStockAsync(orderId, CancellationToken.None);
-                await ReleaseHeldSubsidiesAsync(heldSubsidySubOrders, "Order Stripe checkout initiation failed");
                 DiscardUnsavedOrder(order, createdSubOrders, reservedUsageIds);
                 if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)
                 {
@@ -1481,8 +1432,6 @@ public sealed class OrderService : IOrderService
                 }
             }
 
-            // 2b. Rollback ngân sách voucher sàn: trả lại phần nền tảng chịu đã giữ chỗ
-            await ReleaseHeldSubsidiesAsync(heldSubsidySubOrders, "Order creation failed during database persistence.");
 
             // 3. Rollback Voucher: Giải phóng các voucher đã giữ chỗ
             if (reservedUsageIds.Count > 0 && _voucherLifecycleService != null)

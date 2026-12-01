@@ -136,9 +136,10 @@ public sealed class SettlementService : ISettlementService
             return;
         }
 
-        if (outcome.IsPermanentFailure)
+        if (outcome.StatusCode == 409 && outcome.ErrorCode is
+            ("SUBSIDY_BUDGET_UNAVAILABLE" or "SUBSIDY_BUDGET_EXHAUSTED" or
+             "SUBSIDY_PER_ORDER_CAP_EXCEEDED" or "SUBSIDY_DAILY_LIMIT_EXCEEDED"))
         {
-            // Out of budget, over a cap, or no approved budget: the voucher cannot be honoured. The buyer must see the new total.
             throw new CommerceDomainException(
                 "VOUCHER_BUDGET_EXHAUSTED",
                 "The platform voucher can no longer be funded. Please request a new quote to confirm the new total.",
