@@ -62,20 +62,28 @@ public class AuctionOrdersController : ControllerBase
         return Ok(response);
     }
 
-    /// <summary>US3: Winner thanh toán đơn đấu giá qua ví Nexus.</summary>
+    /// <summary>US3: Winner thanh toán đơn đấu giá qua Ví Nexus hoặc Stripe.</summary>
     [HttpPost("{auctionOrderId:guid}/pay")]
     [RequireRole("buyer", "admin", "staff")]
     public async Task<IActionResult> PayAuctionOrder(
         [FromRoute] Guid auctionOrderId,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromQuery] string? paymentMethod = null)
     {
         if (!this.TryGetUserId(out var buyerId, out var authError))
         {
             return authError;
         }
 
+        var method = paymentMethod?.Trim().ToUpperInvariant() switch
+        {
+            null or "WALLET" => PaymentMethod.Wallet,
+            "STRIPE" => PaymentMethod.Stripe,
+            _ => throw new Commerce.Domain.Exceptions.CommerceDomainException(
+                "INVALID_PAYMENT_METHOD", "Select Wallet or Stripe for this auction order.", 400)
+        };
         string? bearerToken = Request.Headers.Authorization.ToString();
-        var response = await _auctionOrderService.PayAuctionOrderAsync(auctionOrderId, buyerId, bearerToken, ct);
+        var response = await _auctionOrderService.PayAuctionOrderAsync(auctionOrderId, buyerId, bearerToken, ct, method);
         return Ok(response);
     }
 

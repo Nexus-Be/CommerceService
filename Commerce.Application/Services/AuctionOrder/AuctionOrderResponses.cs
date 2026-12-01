@@ -103,9 +103,10 @@ public sealed record PayAuctionOrderResponse(
     Guid OrderId,
     string OrderNo,
     string Status,
-    DateTimeOffset PaidAt,
-    DateTimeOffset SellerRespondDeadlineAt,
-    Guid? WalletTransactionId
+    DateTimeOffset? PaidAt,
+    DateTimeOffset? SellerRespondDeadlineAt,
+    Guid? WalletTransactionId,
+    string? PaymentUrl = null
 );
 
 public sealed record SellerRespondResponse(

@@ -1017,6 +1017,55 @@ public class AuctionOrderServiceTests
     }
 
     [Fact]
+    public async Task StripeCheckout_ChargesTheOutstandingAmount_AndMarksPaidOnlyAfterWalletConfirmation()
+    {
+        var buyerId = Guid.NewGuid();
+        var order = new AuctionOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderNo = "AO-STRIPE-TEST",
+            AuctionId = Guid.NewGuid(),
+            BuyerId = buyerId,
+            SellerId = Guid.NewGuid(),
+            ProductId = Guid.NewGuid(),
+            ProductNameSnapshot = "Auction product",
+            ShippingAddress = "{}",
+            TotalAmount = 90000m,
+            DepositAmount = 20000m,
+            WinningAmount = 100000m,
+            SellerReceiveAmount = 95000m,
+            PlatformFeeAmount = 5000m,
+            PaymentMethod = PaymentMethod.Wallet,
+            Status = SubOrderStatus.PendingPayment,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddHours(1)
+        };
+        _dbContext.AuctionOrders.Add(order);
+        await _dbContext.SaveChangesAsync();
+
+        _walletClientMock.Setup(w => w.InitiateDirectPaymentAsync(order.Id, buyerId, 90000m, default))
+            .ReturnsAsync(new WalletDirectPaymentResult(true, null, "https://checkout.stripe.com/test"));
+
+        var checkout = await _service.PayAuctionOrderAsync(order.Id, buyerId, paymentMethod: PaymentMethod.Stripe);
+        checkout.Status.Should().Be("PendingPayment");
+        checkout.PaymentUrl.Should().Be("https://checkout.stripe.com/test");
+        checkout.PaidAt.Should().BeNull();
+        _auctionClientMock.Verify(c => c.NotifyPaymentStatusAsync(It.IsAny<Guid>(), It.IsAny<AuctionPaymentStatusCallbackRequest>(), default), Times.Never);
+
+        var transactionId = Guid.NewGuid();
+        _walletClientMock.Setup(w => w.GetDirectPaymentStatusAsync(order.Id, buyerId, default))
+            .ReturnsAsync(new WalletDirectPaymentStatusResult(true, transactionId.ToString(), "Success", 89000m));
+        (await _service.GetOrderDetailAsync(order.Id, buyerId)).Status.Should().Be("PendingPayment");
+
+        _walletClientMock.Setup(w => w.GetDirectPaymentStatusAsync(order.Id, buyerId, default))
+            .ReturnsAsync(new WalletDirectPaymentStatusResult(true, transactionId.ToString(), "Success", 90000m));
+        (await _service.GetOrderDetailAsync(order.Id, buyerId)).Status.Should().Be("Paid");
+        (await _service.GetOrderDetailAsync(order.Id, buyerId)).Status.Should().Be("Paid");
+        order.WalletTransactionId.Should().Be(transactionId);
+        _walletClientMock.Verify(w => w.PayOrderAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<string>(), default), Times.Never);
+        _auctionClientMock.Verify(c => c.NotifyPaymentStatusAsync(order.AuctionId, It.IsAny<AuctionPaymentStatusCallbackRequest>(), default), Times.Once);
+    }
+
+    [Fact]
     public async Task PayAuctionOrderAsync_WhenDeadlineExpired_ThrowsPaymentDeadlineExpiredException()
     {
         // Arrange

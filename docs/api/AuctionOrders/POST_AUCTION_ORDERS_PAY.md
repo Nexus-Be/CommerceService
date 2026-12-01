@@ -1,7 +1,7 @@
 # COMMERCE SERVICE - POST /api/v1/auction-orders/{auctionOrderId}/pay
 
-> **Feature / Use Case:** Pay Auction Order via Wallet
-> **Trạng thái:** ✅ VERIFIED
+> **Feature / Use Case:** Pay Auction Order via Nexus Wallet or Stripe
+> **Trạng thái:** Đang kiểm thử
 > **Ngày tạo:** 2026-11-21
 > **Tác giả:** AI Assistant (via `service-api-doc` skill)
 
@@ -22,6 +22,7 @@
 | Tham số | Vị trí | Kiểu C# | Bắt buộc | Ràng buộc / Giới hạn | Ghi chú |
 | :--- | :--- | :--- | :---: | :--- | :--- |
 | `auctionOrderId` | Route | `Guid` | Có | UUIDv4 | ID đơn đấu giá |
+| `paymentMethod` | Query | enum | Không | `Wallet` hoặc `Stripe` | Mặc định Wallet |
 
 ### 2.2 Request Body Record DTO
 Không có (Phương thức không yêu cầu body payload).
@@ -31,7 +32,7 @@ Không có (Phương thức không yêu cầu body payload).
 ## 3. Đầu ra & Hợp đồng DTO thuần (Response Contract - Pure DTO)
 > **LƯU Ý:** CommerceService CHỈ trả về DTO thuần hoặc `PagedData<T>`, KHÔNG bọc qua `ApiResponse<T>`. Vỏ envelope sẽ do Gateway tự động đóng gói tại biên.
 
-- **Tên C# Record:** `AuctionOrderDetailResponse`
+- **Tên C# Record:** `PayAuctionOrderResponse`
 - **Mã HTTP thành công:** `200 OK`
 - **JSON Response Body mẫu (Pure DTO - camelCase):**
 ```json
@@ -67,3 +68,5 @@ Không có (Phương thức không yêu cầu body payload).
 - [x] **Api:** Thin Controller đã ghép cặp 1-to-1, trả DTO thuần.
 - [x] **Tests:** Đã viết unit/integration tests bao phủ luồng chính và mã lỗi.
 - [x] **Verify:** `dotnet build Commerce.sln -c Release` vượt qua 100% với 0 lỗi.
+
+Stripe trả `PendingPayment` và `paymentUrl` trong khi chờ thanh toán. `paidAt` và `sellerRespondDeadlineAt` chỉ có giá trị sau khi Wallet xác nhận giao dịch. Commerce đối chiếu mã giao dịch, số tiền và đơn trước khi báo Paid cho Auction. Nếu đang xử lý hủy hoặc Wallet chưa xác nhận kết quả, có thể trả 409. Lỗi mất kết nối với cổng thanh toán trả 503.

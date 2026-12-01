@@ -55,7 +55,8 @@ public interface IAuctionOrderService
         Guid auctionOrderId,
         Guid currentUserId,
         string? bearerToken = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        PaymentMethod paymentMethod = PaymentMethod.Wallet);
 
     Task<SellerRespondResponse> SellerAcceptAsync(
         Guid auctionOrderId,

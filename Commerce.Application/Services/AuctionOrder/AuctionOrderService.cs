@@ -249,6 +249,9 @@ public class AuctionOrderService : IAuctionOrderService
             throw new CommerceDomainException("PAYMENT_DEADLINE_EXPIRED", "Auction payment deadline has expired.", 400);
         }
 
+        if (auctionOrder.PaymentMethod == PaymentMethod.Stripe)
+            throw new CommerceDomainException("PAYMENT_ORDER_CONFLICT", "Shipping cannot change after Stripe checkout starts.", 409);
+
         if (auctionOrder.SkuId is not Guid skuId || skuId == Guid.Empty)
             throw new CommerceDomainException("SKU_WEIGHT_UNAVAILABLE", "Auction SKU is required to calculate shipping.", 422);
         var sku = await _catalogClient.GetSkuDetailsAsync(skuId, cancellationToken);
@@ -375,6 +378,7 @@ public class AuctionOrderService : IAuctionOrderService
         auctionOrder.ShippingFeeAmount = shippingFee;
         auctionOrder.TotalAmount = auctionOrder.RemainingAmount + shippingFee;
 
+        auctionOrder.RowVersion++;
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("[AuctionOrder] Updated shipping for AuctionOrder '{OrderId}': ShippingFee={ShippingFee}, Total={TotalAmount}.",
@@ -428,7 +432,36 @@ public class AuctionOrderService : IAuctionOrderService
         Guid auctionOrderId,
         Guid currentUserId,
         string? bearerToken = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PaymentMethod paymentMethod = PaymentMethod.Wallet)
+    {
+        if (_dbContext.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true)
+            return await PayAuctionOrderCoreAsync(auctionOrderId, currentUserId, bearerToken, cancellationToken, paymentMethod);
+
+        // Stripe and Nexus Wallet share one order. Serialize checkout creation while Wallet resolves the payment.
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({$"auction-checkout:{auctionOrderId:D}"}, 0));",
+            cancellationToken);
+
+        PayAuctionOrderResponse response;
+        try
+        {
+            response = await PayAuctionOrderCoreAsync(auctionOrderId, currentUserId, bearerToken, cancellationToken, paymentMethod);
+        }
+        catch (CommerceDomainException)
+        {
+            // Keep the selected Stripe method so expiry and retries can reconcile a session after an uncertain response.
+            await transaction.CommitAsync(cancellationToken);
+            throw;
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return response;
+    }
+
+    private async Task<PayAuctionOrderResponse> PayAuctionOrderCoreAsync(
+        Guid auctionOrderId, Guid currentUserId, string? bearerToken, CancellationToken cancellationToken, PaymentMethod paymentMethod)
     {
         var auctionOrder = await _dbContext.AuctionOrders.FirstOrDefaultAsync(a => a.Id == auctionOrderId, cancellationToken);
         if (auctionOrder == null)
@@ -439,6 +472,16 @@ public class AuctionOrderService : IAuctionOrderService
         if (auctionOrder.BuyerId != currentUserId)
         {
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to manage this auction order.", 403);
+        }
+
+        if (await SyncStripePaymentAsync(auctionOrder, cancellationToken))
+        {
+            return MapPayment(auctionOrder);
+        }
+
+        if (auctionOrder.Status == SubOrderStatus.Paid && auctionOrder.PaymentMethod == PaymentMethod.Stripe)
+        {
+            return MapPayment(auctionOrder);
         }
 
         if (auctionOrder.Status != SubOrderStatus.PendingPayment)
@@ -455,6 +498,32 @@ public class AuctionOrderService : IAuctionOrderService
         {
             throw new CommerceDomainException("SHIPPING_ADDRESS_REQUIRED", "Shipping address must be submitted before paying for the auction order.", 400);
         }
+
+        if (paymentMethod == PaymentMethod.Stripe)
+        {
+            if (auctionOrder.TotalAmount.Value <= 0m)
+                throw new CommerceDomainException("INVALID_PAYMENT_METHOD", "Stripe requires a positive outstanding amount.", 400);
+
+            auctionOrder.PaymentMethod = PaymentMethod.Stripe;
+            auctionOrder.SettlementProtocolVersion = 2;
+            auctionOrder.UpdatedAt = DateTimeOffset.UtcNow;
+            auctionOrder.RowVersion++;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            var stripe = await _walletClient.InitiateDirectPaymentAsync(
+                auctionOrder.Id, auctionOrder.BuyerId, auctionOrder.TotalAmount.Value, cancellationToken);
+            if (stripe.IsSuccess && !string.IsNullOrWhiteSpace(stripe.PaymentUrl))
+                return MapPayment(auctionOrder, stripe.PaymentUrl);
+
+            if (await SyncStripePaymentAsync(auctionOrder, cancellationToken))
+                return MapPayment(auctionOrder);
+
+            throw new CommerceDomainException(stripe.ErrorCode ?? "PAYMENT_FAILED",
+                stripe.ErrorMessage ?? "Stripe checkout could not be started.", stripe.IsTransientFailure ? 503 : 409);
+        }
+
+        if (paymentMethod != PaymentMethod.Wallet || auctionOrder.PaymentMethod == PaymentMethod.Stripe)
+            throw new CommerceDomainException("INVALID_PAYMENT_METHOD", "Continue this auction order with Stripe.", 409);
 
         var paymentResult = await _walletClient.PayOrderAsync(
             auctionOrder.Id,
@@ -474,18 +543,35 @@ public class AuctionOrderService : IAuctionOrderService
                 400);
         }
 
+        Guid? walletTransactionId = Guid.TryParse(paymentResult.TransactionId, out var parsedTxId) ? parsedTxId : null;
+        await MarkOrderPaidAsync(auctionOrder, walletTransactionId, cancellationToken);
+        return MapPayment(auctionOrder);
+    }
+
+    private async Task<bool> SyncStripePaymentAsync(AuctionOrder order, CancellationToken cancellationToken)
+    {
+        if (order.Status != SubOrderStatus.PendingPayment || order.PaymentMethod != PaymentMethod.Stripe)
+            return false;
+
+        var payment = await _walletClient.GetDirectPaymentStatusAsync(order.Id, order.BuyerId, cancellationToken);
+        if (payment is not { Found: true, IsPaid: true } || payment.Amount != order.TotalAmount ||
+            !Guid.TryParse(payment.TransactionId, out var transactionId))
+            return false;
+
+        await MarkOrderPaidAsync(order, transactionId, cancellationToken);
+        return true;
+    }
+
+    private async Task MarkOrderPaidAsync(AuctionOrder auctionOrder, Guid? transactionId, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
         var sellerRespondDeadline = now.AddHours(24);
-        Guid parsedTxId;
-        if (!Guid.TryParse(paymentResult.TransactionId, out parsedTxId))
-        {
-            parsedTxId = Guid.NewGuid();
-        }
-
         auctionOrder.Status = SubOrderStatus.Paid;
         auctionOrder.PaidAt = now;
         auctionOrder.SellerRespondDeadlineAt = sellerRespondDeadline;
-        auctionOrder.WalletTransactionId = parsedTxId;
+        auctionOrder.WalletTransactionId = transactionId;
+        auctionOrder.UpdatedAt = now;
+        auctionOrder.RowVersion++;
 
         var history = new OrderStatusHistory
         {
@@ -494,7 +580,9 @@ public class AuctionOrderService : IAuctionOrderService
             FromStatus = SubOrderStatus.PendingPayment,
             ToStatus = SubOrderStatus.Paid,
             ActorRole = OrderActorRole.Buyer,
-            Reason = "Buyer paid auction order via Nexus Wallet.",
+            Reason = auctionOrder.PaymentMethod == PaymentMethod.Stripe
+                ? "Buyer paid auction order via Stripe."
+                : "Buyer paid auction order via Nexus Wallet.",
             AuctionCallbackStatus = "Paid"
         };
         _dbContext.OrderStatusHistories.Add(history);
@@ -504,7 +592,10 @@ public class AuctionOrderService : IAuctionOrderService
         _logger.LogInformation("[AuctionOrder] Order '{OrderId}' paid successfully. Dispatched callback to Auction '{AuctionId}'.",
             auctionOrder.Id, auctionOrder.AuctionId);
 
-        // Immediate callback to Auction Service
+        // The worker sends committed payment callbacks when the payment method lock is held by the caller.
+        if (_dbContext.Database.CurrentTransaction is not null)
+            return;
+
         try
         {
             var callbackReq = AuctionPaymentCallbackFactory.Build(auctionOrder, history);
@@ -519,15 +610,11 @@ public class AuctionOrderService : IAuctionOrderService
             _logger.LogWarning(ex, "[AuctionOrder] Immediate callback to AuctionService failed for order '{OrderId}'. Worker will retry.", auctionOrder.Id);
         }
 
-        return new PayAuctionOrderResponse(
-            OrderId: auctionOrder.Id,
-            OrderNo: auctionOrder.OrderNo,
-            Status: auctionOrder.Status.ToString(),
-            PaidAt: now,
-            SellerRespondDeadlineAt: sellerRespondDeadline,
-            WalletTransactionId: parsedTxId
-        );
     }
+
+    private static PayAuctionOrderResponse MapPayment(AuctionOrder order, string? paymentUrl = null) =>
+        new(order.Id, order.OrderNo, order.Status.ToString(), order.PaidAt,
+            order.SellerRespondDeadlineAt, order.WalletTransactionId, paymentUrl);
 
     public async Task<SellerRespondResponse> SellerAcceptAsync(
         Guid auctionOrderId,
@@ -924,6 +1011,8 @@ public class AuctionOrderService : IAuctionOrderService
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to access this auction order.", 403);
         }
 
+        await SyncStripePaymentAsync(auctionOrder, cancellationToken);
+
         var invoice = await _dbContext.OrderInvoices.AsNoTracking()
             .Where(item => item.AuctionOrderId == auctionOrderId && !item.IsDeleted)
             .OrderByDescending(item => item.IssuedAt)
@@ -1230,6 +1319,16 @@ public class AuctionOrderService : IAuctionOrderService
             throw new CommerceDomainException("FORBIDDEN", "You do not have permission to cancel this auction order.", 403);
         }
 
+        if (auctionOrder.Status == SubOrderStatus.PendingPayment && auctionOrder.PaymentMethod == PaymentMethod.Stripe &&
+            !await SyncStripePaymentAsync(auctionOrder, cancellationToken))
+        {
+            var stripe = await _walletClient.GetDirectPaymentStatusAsync(auctionOrder.Id, auctionOrder.BuyerId, cancellationToken);
+            var canClose = stripe is { Found: false } && auctionOrder.UpdatedAt <= DateTimeOffset.UtcNow.AddMinutes(-2) ||
+                stripe is { Found: true, IsPaid: false } && await _walletClient.ExpireDirectPaymentAsync(auctionOrder.Id, cancellationToken);
+            if (!canClose)
+                throw new CommerceDomainException("PAYMENT_CANCELLATION_PENDING", "Stripe payment is still being verified. Try again shortly.", 409);
+        }
+
         if ((auctionOrder.Status != SubOrderStatus.PendingPayment && auctionOrder.Status != SubOrderStatus.Paid) ||
             auctionOrder.SellerAcceptedAt != null)
         {
@@ -1301,6 +1400,7 @@ public class AuctionOrderService : IAuctionOrderService
         }
 
         var fromStatus = auctionOrder.Status;
+        auctionOrder.RowVersion++;
         auctionOrder.Status = SubOrderStatus.Cancelled;
         auctionOrder.CancelledAt = now;
 

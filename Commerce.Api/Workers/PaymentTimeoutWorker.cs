@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Commerce.Application.Services.AuctionOrder;
 using Commerce.Application.Interfaces;
 using Commerce.Application.Services.Order;
 using Commerce.Application.Services.Order.NotificationNotices;
@@ -19,6 +20,7 @@ public sealed class PaymentTimeoutWorker : BackgroundService
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<PaymentTimeoutWorker> _logger;
     private readonly TimeSpan _checkInterval = TimeSpan.FromMinutes(1);
+    private int _stripeAuctionScanOffset;
 
     public PaymentTimeoutWorker(
         IServiceProvider serviceProvider,
@@ -273,6 +275,34 @@ public sealed class PaymentTimeoutWorker : BackgroundService
             }
         }
 
+        // Reconcile successful Stripe payments even when the buyer closes the checkout tab.
+        const int reconciliationBatchSize = 50;
+        var pendingStripeAuctionOrders = await dbContext.AuctionOrders.AsNoTracking()
+            .Where(order => order.Status == SubOrderStatus.PendingPayment &&
+                order.PaymentMethod == PaymentMethod.Stripe && order.PaymentDeadlineAt >= now)
+            .OrderBy(order => order.Id)
+            .Skip(_stripeAuctionScanOffset).Take(reconciliationBatchSize)
+            .Select(order => new { order.Id, order.BuyerId })
+            .ToListAsync(ct);
+        _stripeAuctionScanOffset = pendingStripeAuctionOrders.Count == reconciliationBatchSize
+            ? _stripeAuctionScanOffset + reconciliationBatchSize
+            : 0;
+
+        foreach (var pendingOrder in pendingStripeAuctionOrders)
+        {
+            try
+            {
+                using var reconciliationScope = _serviceProvider.CreateScope();
+                var auctionOrders = reconciliationScope.ServiceProvider.GetService<IAuctionOrderService>();
+                if (auctionOrders is not null)
+                    await auctionOrders.GetOrderDetailAsync(pendingOrder.Id, pendingOrder.BuyerId, cancellationToken: ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "[PaymentTimeoutWorker] Could not reconcile Stripe for auction order '{OrderId}'.", pendingOrder.Id);
+            }
+        }
+
         // 2. Quét đơn đấu giá quá hạn thanh toán 24 giờ
         var expiredAuctionOrders = await dbContext.AuctionOrders
             .Where(a => a.Status == SubOrderStatus.PendingPayment && a.PaymentDeadlineAt < now)
@@ -287,6 +317,24 @@ public sealed class PaymentTimeoutWorker : BackgroundService
                 var callbacks = new System.Collections.Generic.Dictionary<Guid, OrderStatusHistory>();
                 foreach (var auctionOrder in expiredAuctionOrders)
                 {
+                    if (auctionOrder.PaymentMethod == PaymentMethod.Stripe)
+                    {
+                        var auctionOrders = scope.ServiceProvider.GetService<IAuctionOrderService>();
+                        if (auctionOrders is null || walletClient is null)
+                            continue;
+
+                        var detail = await auctionOrders.GetOrderDetailAsync(auctionOrder.Id, auctionOrder.BuyerId, cancellationToken: ct);
+                        if (detail.Status != nameof(SubOrderStatus.PendingPayment))
+                            continue;
+
+                        var stripe = await walletClient.GetDirectPaymentStatusAsync(auctionOrder.Id, auctionOrder.BuyerId, ct);
+                        if (stripe is null || stripe.IsPaid ||
+                            (!stripe.Found && auctionOrder.UpdatedAt > now.AddMinutes(-2)) ||
+                            (stripe.Found && !await walletClient.ExpireDirectPaymentAsync(auctionOrder.Id, ct)))
+                            continue;
+                    }
+
+                    auctionOrder.RowVersion++;
                     auctionOrder.Status = SubOrderStatus.Cancelled;
                     auctionOrder.CancelledAt = now;
 
@@ -318,11 +366,11 @@ public sealed class PaymentTimeoutWorker : BackgroundService
                 }
 
                 await dbContext.SaveChangesAsync(ct);
-                _logger.LogInformation("[PaymentTimeoutWorker] Auto-cancelled {Count} expired AuctionOrders in batch.", expiredAuctionOrders.Count);
+                _logger.LogInformation("[PaymentTimeoutWorker] Auto-cancelled {Count} expired AuctionOrders in batch.", callbacks.Count);
 
                 if (auctionClient != null)
                 {
-                    foreach (var auctionOrder in expiredAuctionOrders)
+                    foreach (var auctionOrder in expiredAuctionOrders.Where(order => callbacks.ContainsKey(order.Id)))
                     {
                         try
                         {
