@@ -86,6 +86,20 @@ public sealed class CheckoutWarehouseTests : IDisposable
     }
 
     [Fact]
+    public async Task Quote_checks_destination_and_blocks_an_unsupported_ward()
+    {
+        const string code = "SHIPPING_DESTINATION_UNSUPPORTED";
+        _fulfillment.Setup(f => f.CalculateShopShippingFeeAsync(
+                It.Is<ShopShippingQuoteRequest>(request => request.ValidateDestination), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new CommerceDomainException(code, "The ward is not supported.", 400));
+        var request = await RequestAsync();
+
+        var act = () => NewOrderService().QuoteCheckoutAsync(_buyer, request, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<CommerceDomainException>()).Which.ErrorCode.Should().Be(code);
+    }
+
+    [Fact]
     public async Task Quote_WhenFulfillmentIsReallyDown_StillFallsBackToTheDefaultShippingRate()
     {
         _fulfillment.Setup(f => f.CalculateShopShippingFeeAsync(It.IsAny<ShopShippingQuoteRequest>(), It.IsAny<CancellationToken>()))

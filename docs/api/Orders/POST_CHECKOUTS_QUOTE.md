@@ -62,6 +62,7 @@ public sealed record CheckoutQuoteRequest(
 
 | HTTP Status | Error Code | Message (Sentence case) | Điều kiện kích hoạt (Trigger Condition) |
 | :---: | :--- | :--- | :--- |
+| `400 Bad Request` | `SHIPPING_DESTINATION_UNSUPPORTED` | The carrier does not accept the selected delivery ward. Choose a current delivery address. | GHN rejects the destination ward during checkout verification. |
 | `400 Bad Request` | `VAL_INVALID_INPUT` | `Cart item IDs cannot be empty.` | Không có món nào |
 | `400 Bad Request` | `VOUCHER_NOT_FOUND` | `Voucher code '{code}' was not found.` | Mã giảm giá không tồn tại |
 | `400 Bad Request` | `VOUCHER_NOT_ACTIVE` | `Voucher code '{code}' is currently inactive.` | Mã đang tạm ngưng |

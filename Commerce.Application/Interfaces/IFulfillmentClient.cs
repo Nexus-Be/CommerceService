@@ -28,7 +28,8 @@ public sealed record ShopShippingQuoteRequest(
     Guid SellerId,
     int GhnDistrictId,
     string GhnWardCode,
-    List<ShippingQuoteItem> Items
+    List<ShippingQuoteItem> Items,
+    bool ValidateDestination = false
 );
 
 /// <summary>One parcel line sent to Fulfillment when a shipment is created. Weight is unknown for some orders, in which case Fulfillment applies its default.</summary>

@@ -404,7 +404,7 @@ public sealed class OrderService : IOrderService
 
             try
             {
-                var shippingQuoteRequest = new ShopShippingQuoteRequest(sellerId, ghnDistrictId, ghnWardCode, quoteItems);
+                var shippingQuoteRequest = new ShopShippingQuoteRequest(sellerId, ghnDistrictId, ghnWardCode, quoteItems, ValidateDestination: true);
                 shippingFeeAmount = await _fulfillmentClient.CalculateShopShippingFeeAsync(shippingQuoteRequest, ct);
             }
             catch (CommerceDomainException ex) when (ex.StatusCode == 400)
@@ -622,7 +622,8 @@ public sealed class OrderService : IOrderService
                     shop.SellerId,
                     resolvedAddress.GhnDistrictId!.Value,
                     resolvedAddress.GhnWardCode!,
-                    quoteItems);
+                    quoteItems,
+                    ValidateDestination: true);
                 shippingFeeAmount = await _fulfillmentClient.CalculateShopShippingFeeAsync(shippingQuoteRequest, ct);
             }
             catch (CommerceDomainException ex) when (ex.StatusCode == 400)

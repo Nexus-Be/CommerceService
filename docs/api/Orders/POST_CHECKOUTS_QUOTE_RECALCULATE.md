@@ -65,6 +65,7 @@ public sealed record RecalculateQuoteRequest(
 
 | HTTP Status | Error Code | Message (Sentence case) | Điều kiện kích hoạt (Trigger Condition) |
 | :---: | :--- | :--- | :--- |
+| `400 Bad Request` | `SHIPPING_DESTINATION_UNSUPPORTED` | The carrier does not accept the selected delivery ward. Choose a current delivery address. | GHN rejects the destination ward during checkout verification. |
 | `400 Bad Request` | `QUOTE_EXPIRED` | `Checkout quote has expired.` | Báo giá hết hạn |
 
 ---

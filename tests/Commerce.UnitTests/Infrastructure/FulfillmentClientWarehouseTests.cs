@@ -49,6 +49,18 @@ public class FulfillmentClientWarehouseTests
     }
 
     [Fact]
+    public async Task Quote_preserves_the_destination_rejection_from_the_carrier()
+    {
+        const string code = "SHIPPING_DESTINATION_UNSUPPORTED";
+        var client = CreateClient(HttpStatusCode.BadRequest, "{\"errorCode\":\"" + code + "\"}");
+        var act = () => client.CalculateShopShippingFeeAsync(Quote() with { ValidateDestination = true });
+
+        var error = (await act.Should().ThrowAsync<CommerceDomainException>()).Which;
+        error.ErrorCode.Should().Be(code);
+        error.StatusCode.Should().Be(400);
+    }
+
+    [Fact]
     public async Task A_bad_address_still_reports_the_quote_failure_and_an_unknown_503_stays_generic()
     {
         var badAddress = CreateClient(HttpStatusCode.BadRequest, "{\"errorCode\":\"SHIPPING_QUOTE_FAILED\"}");

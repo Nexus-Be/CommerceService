@@ -447,6 +447,7 @@ public sealed class FulfillmentClient : IFulfillmentClient
                 fromDistrictId = 0,
                 toDistrictId = request.GhnDistrictId,
                 toWardCode = request.GhnWardCode,
+                validateDestination = request.ValidateDestination,
                 weightInGrams = Math.Max(1, items.Sum(i => Math.Max(1, i.WeightGrams) * Math.Max(1, i.Quantity))),
                 items = items.Select(i => new { skuId = i.SkuId, quantity = Math.Max(1, i.Quantity), weightInGrams = Math.Max(1, i.WeightGrams) }).ToList()
             };
@@ -479,6 +480,12 @@ public sealed class FulfillmentClient : IFulfillmentClient
                 {
                     _logger.LogWarning("[REST Fulfillment Client] The warehouse of Seller '{SellerId}' has no origin district; no shipping fee can be quoted.", request.SellerId);
                     throw new CommerceDomainException("SELLER_WAREHOUSE_INCOMPLETE", "This shop's warehouse has no pickup location yet, so shipping cannot be arranged.", 422);
+                }
+
+                if (ReadErrorCode(errorBody) == "SHIPPING_DESTINATION_UNSUPPORTED")
+                {
+                    throw new CommerceDomainException("SHIPPING_DESTINATION_UNSUPPORTED",
+                        "The carrier does not accept the selected delivery ward. Choose a current delivery address.", 400);
                 }
 
                 _logger.LogWarning("[REST Fulfillment Client] Shipping quote rejected with 400 for Seller '{SellerId}': {Error}", request.SellerId, errorBody);
