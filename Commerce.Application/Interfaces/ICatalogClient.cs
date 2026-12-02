@@ -33,6 +33,14 @@ public sealed record CatalogVariantSwitchResult(
     int WidthCm = 0,
     int HeightCm = 0);
 
+public sealed record CatalogProductSummaryResult(
+    Guid ProductId,
+    Guid SellerId,
+    string Name,
+    string SaleType,
+    string Status,
+    bool HasActiveVariant);
+
 public sealed record CatalogPurchaseSyncRequest(
     Guid BuyerId,
     Guid OrderId,
@@ -47,6 +55,10 @@ public interface ICatalogClient
 
     Task<IReadOnlyDictionary<Guid, CatalogProductCheckResult>> GetSkuBatchDetailsAsync(
         IEnumerable<Guid> skuIds,
+        CancellationToken cancellationToken = default);
+
+    Task<CatalogProductSummaryResult?> GetProductDetailsAsync(
+        Guid productId,
         CancellationToken cancellationToken = default);
 
     Task<CatalogVariantSwitchResult> ValidateVariantSwitchAsync(

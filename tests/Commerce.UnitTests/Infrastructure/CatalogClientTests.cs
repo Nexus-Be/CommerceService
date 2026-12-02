@@ -624,4 +624,51 @@ public class CatalogClientTests
         result.WidthCm.Should().Be(28);
         result.HeightCm.Should().Be(26);
     }
+
+    [Fact]
+    public async Task ValidateVariantSwitchAsync_ShouldSucceedWithDefaults_WhenDimensionsAreNull()
+    {
+        // Arrange
+        var currentSku = Guid.NewGuid();
+        var newSku = Guid.NewGuid();
+        var mockHandler = new Mock<HttpMessageHandler>();
+
+        mockHandler
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    isValid = true,
+                    productId = Guid.NewGuid(),
+                    sellerId = Guid.NewGuid(),
+                    newSkuId = newSku,
+                    newSkuName = "Classic T-Shirt",
+                    newUnitPrice = 250000m,
+                    isPurchasable = true,
+                    weightGrams = (int?)null,
+                    lengthCm = (int?)null,
+                    widthCm = (int?)null,
+                    heightCm = (int?)null
+                }), System.Text.Encoding.UTF8, "application/json")
+            });
+
+        var httpClient = new HttpClient(mockHandler.Object) { BaseAddress = new Uri("http://localhost:8002/") };
+        var client = new CatalogClient(httpClient, NullLogger<CatalogClient>.Instance);
+
+        // Act
+        var result = await client.ValidateVariantSwitchAsync(currentSku, newSku);
+
+        // Assert
+        result.IsValid.Should().BeTrue();
+        result.NewSkuId.Should().Be(newSku);
+        result.WeightGrams.Should().Be(200);
+        result.LengthCm.Should().Be(0);
+        result.WidthCm.Should().Be(0);
+        result.HeightCm.Should().Be(0);
+    }
 }

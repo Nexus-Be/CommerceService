@@ -110,6 +110,53 @@ public sealed class CatalogClient : ICatalogClient
         return resultMap;
     }
 
+    public async Task<CatalogProductSummaryResult?> GetProductDetailsAsync(
+        Guid productId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _httpClient.GetAsync($"api/v1/internal/products/{productId}", cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                var data = await response.Content.ReadFromJsonAsync<CatalogProductDetailRawResponse>(JsonOptions, cancellationToken);
+                if (data == null)
+                {
+                    return null;
+                }
+
+                var hasActiveVariant = data.Variants != null && data.Variants.Any(v =>
+                    string.Equals(v.Status, "Active", StringComparison.OrdinalIgnoreCase));
+
+                return new CatalogProductSummaryResult(
+                    ProductId: data.ProductId,
+                    SellerId: data.SellerId,
+                    Name: !string.IsNullOrWhiteSpace(data.Name) ? data.Name : $"Product {productId.ToString()[..8]}",
+                    SaleType: data.SaleType ?? "Regular",
+                    Status: data.Status ?? "Inactive",
+                    HasActiveVariant: hasActiveVariant);
+            }
+
+            _logger.LogWarning("[REST Catalog Client] Product detail lookup returned status {StatusCode} for product '{ProductId}'.",
+                response.StatusCode, productId);
+            throw new CommerceDomainException("CATALOG_SERVICE_UNAVAILABLE", "Product catalog service is temporarily unreachable.", 503);
+        }
+        catch (CommerceDomainException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[REST Catalog Client] Connection error fetching product '{ProductId}'.", productId);
+            throw new CommerceDomainException("CATALOG_SERVICE_UNAVAILABLE", "Connection error communicating with product catalog service.", 503);
+        }
+    }
+
     public async Task<CatalogVariantSwitchResult> ValidateVariantSwitchAsync(
         Guid currentSkuId,
         Guid newSkuId,
@@ -138,10 +185,10 @@ public sealed class CatalogClient : ICatalogClient
                         NewSkuName: data.NewSkuName ?? "New Variant",
                         NewUnitPrice: data.NewUnitPrice,
                         IsPurchasable: data.IsPurchasable,
-                        WeightGrams: data.WeightGrams > 0 ? data.WeightGrams : 200,
-                        LengthCm: data.LengthCm,
-                        WidthCm: data.WidthCm,
-                        HeightCm: data.HeightCm);
+                        WeightGrams: data.WeightGrams is > 0 ? data.WeightGrams.Value : 200,
+                        LengthCm: data.LengthCm ?? 0,
+                        WidthCm: data.WidthCm ?? 0,
+                        HeightCm: data.HeightCm ?? 0);
                 }
 
                 throw new CommerceDomainException("CATALOG_SERVICE_UNAVAILABLE", "Product catalog service returned invalid response payload.", 503);
@@ -340,6 +387,22 @@ public sealed class CatalogClient : ICatalogClient
         public int? HeightCm { get; set; }
     }
 
+    private sealed class CatalogProductDetailRawResponse
+    {
+        public Guid ProductId { get; set; }
+        public Guid SellerId { get; set; }
+        public string? Name { get; set; }
+        public string? SaleType { get; set; }
+        public string? Status { get; set; }
+        public List<CatalogProductDetailVariantRaw>? Variants { get; set; }
+    }
+
+    private sealed class CatalogProductDetailVariantRaw
+    {
+        public Guid VariantId { get; set; }
+        public string? Status { get; set; }
+    }
+
     private sealed class CatalogSwitchRawResponse
     {
         public bool IsValid { get; set; }
@@ -349,9 +412,9 @@ public sealed class CatalogClient : ICatalogClient
         public string? NewSkuName { get; set; }
         public decimal NewUnitPrice { get; set; }
         public bool IsPurchasable { get; set; }
-        public int WeightGrams { get; set; }
-        public int LengthCm { get; set; }
-        public int WidthCm { get; set; }
-        public int HeightCm { get; set; }
+        public int? WeightGrams { get; set; }
+        public int? LengthCm { get; set; }
+        public int? WidthCm { get; set; }
+        public int? HeightCm { get; set; }
     }
 }

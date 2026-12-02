@@ -88,10 +88,37 @@ public sealed class DiscountService : IDiscountService
             throw new CommerceDomainException("VAL_INVALID_INPUT", "End date must be strictly after start date.", 400);
         }
 
-        // Validate SKU scopes if Product scope
-        var scopesToCreate = new List<DiscountCodeScope>();
+        // Validate Product and SKU scopes if Product scope
         if (request.ScopeType == DiscountScopeType.Product)
         {
+            var productScopes = (request.Scopes ?? Array.Empty<CreateDiscountScopeInput>())
+                .Where(s => s.ScopeRefType == DiscountScopeRefType.Product && s.ScopeRefId.HasValue)
+                .ToList();
+
+            foreach (var s in productScopes)
+            {
+                var productInfo = await _catalogClient.GetProductDetailsAsync(s.ScopeRefId!.Value, ct);
+                if (productInfo == null)
+                {
+                    throw new CommerceDomainException("CATALOG_PRODUCT_NOT_FOUND", $"Product '{s.ScopeRefId}' was not found in catalog.", 404);
+                }
+
+                if (string.Equals(productInfo.SaleType, "Auction", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new CommerceDomainException("VOUCHER_PRODUCT_AUCTION_NOT_ALLOWED", "Voucher cannot be applied to auction products.", 400);
+                }
+
+                if (!string.Equals(productInfo.Status, "Active", StringComparison.OrdinalIgnoreCase) || !productInfo.HasActiveVariant)
+                {
+                    throw new CommerceDomainException("CATALOG_PRODUCT_INACTIVE", $"Product '{productInfo.Name}' is no longer available for purchase.", 400);
+                }
+
+                if (!isAdmin && productInfo.SellerId != currentUserId)
+                {
+                    throw new CommerceDomainException("VOUCHER_SELLER_PRODUCT_FORBIDDEN", $"Product '{productInfo.Name}' does not belong to your shop.", 403);
+                }
+            }
+
             var skuScopes = (request.Scopes ?? Array.Empty<CreateDiscountScopeInput>())
                 .Where(s => s.ScopeRefType == DiscountScopeRefType.Sku && s.ScopeRefId.HasValue)
                 .ToList();

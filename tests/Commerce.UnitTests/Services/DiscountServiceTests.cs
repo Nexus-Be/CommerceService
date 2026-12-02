@@ -622,4 +622,100 @@ public class DiscountServiceTests
         minRes.IsValid.Should().BeFalse();
         minRes.IneligibleReason.Should().Be("VOUCHER_MIN_ORDER_NOT_MET");
     }
+
+    [Fact]
+    public async Task CreateDiscountAsync_WithProductScope_ShouldValidateAndApplyToAllVariants()
+    {
+        var sellerId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var skuA = Guid.NewGuid();
+        var skuB = Guid.NewGuid();
+
+        _mockCatalogClient
+            .Setup(c => c.GetProductDetailsAsync(productId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CatalogProductSummaryResult(productId, sellerId, "Classic Shirt", "Regular", "Active", true));
+
+        var realService = new DiscountService(_db, _mockUserClient.Object, _mockCatalogClient.Object, new VoucherCalculationEngine());
+
+        var created = await realService.CreateDiscountAsync(
+            sellerId,
+            isAdmin: false,
+            new CreateDiscountRequest(
+                Code: "ALLVAR20",
+                Name: "All variants 20% off",
+                ScopeType: DiscountScopeType.Product,
+                OwnerSellerId: null,
+                DiscountType: DiscountType.Percentage,
+                DiscountValue: 20m,
+                MinOrderAmount: 0m,
+                MaxDiscountAmount: null,
+                MaxUsesTotal: 100,
+                MaxUsesPerUser: 1,
+                IsVisible: true,
+                StartsAt: null,
+                EndsAt: null,
+                Scopes: new[] { new CreateDiscountScopeInput(DiscountScopeRefType.Product, productId) }),
+            CancellationToken.None);
+
+        created.Scopes.Should().ContainSingle(s => s.ScopeRefType == DiscountScopeRefType.Product && s.ScopeRefId == productId);
+
+        // Cart has 2 different SKUs of the same product -> both should receive the discount
+        var cart = new Cart { Id = Guid.NewGuid(), BuyerId = buyerId, Status = CartStatus.Active };
+        var itemA = new CartItem
+        {
+            Id = Guid.NewGuid(), CartId = cart.Id, ProductId = productId, SkuId = skuA,
+            SellerId = sellerId, ProductNameSnapshot = "Classic Shirt", Quantity = 1, UnitPriceSnapshot = 100000m
+        };
+        var itemB = new CartItem
+        {
+            Id = Guid.NewGuid(), CartId = cart.Id, ProductId = productId, SkuId = skuB,
+            SellerId = sellerId, ProductNameSnapshot = "Classic Shirt", Quantity = 1, UnitPriceSnapshot = 150000m
+        };
+        cart.Items.Add(itemA);
+        cart.Items.Add(itemB);
+        _db.Carts.Add(cart);
+        _db.CartItems.AddRange(itemA, itemB);
+        await _db.SaveChangesAsync();
+
+        var validation = await realService.ValidateVoucherAsync(buyerId, new ValidateVoucherRequest("ALLVAR20", new[] { itemA.Id, itemB.Id }));
+        validation.IsValid.Should().BeTrue();
+        validation.EstimatedDiscountAmount.Should().Be(50000m); // 20% of (100k + 150k)
+    }
+
+    [Fact]
+    public async Task CreateDiscountAsync_WithAuctionProductScope_ShouldThrow400()
+    {
+        var sellerId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+
+        _mockCatalogClient
+            .Setup(c => c.GetProductDetailsAsync(productId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CatalogProductSummaryResult(productId, sellerId, "Rare Watch", "Auction", "Active", true));
+
+        var realService = new DiscountService(_db, _mockUserClient.Object, _mockCatalogClient.Object, new VoucherCalculationEngine());
+
+        var act = () => realService.CreateDiscountAsync(
+            sellerId,
+            isAdmin: false,
+            new CreateDiscountRequest(
+                Code: "AUCBLOCK",
+                Name: "Blocked auction voucher",
+                ScopeType: DiscountScopeType.Product,
+                OwnerSellerId: null,
+                DiscountType: DiscountType.FixedAmount,
+                DiscountValue: 10000m,
+                MinOrderAmount: 0m,
+                MaxDiscountAmount: null,
+                MaxUsesTotal: 10,
+                MaxUsesPerUser: 1,
+                IsVisible: true,
+                StartsAt: null,
+                EndsAt: null,
+                Scopes: new[] { new CreateDiscountScopeInput(DiscountScopeRefType.Product, productId) }),
+            CancellationToken.None);
+
+        await act.Should().ThrowAsync<CommerceDomainException>()
+            .Where(e => e.ErrorCode == "VOUCHER_PRODUCT_AUCTION_NOT_ALLOWED" && e.StatusCode == 400);
+    }
 }
