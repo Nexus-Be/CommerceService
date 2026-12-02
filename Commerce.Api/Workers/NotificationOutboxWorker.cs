@@ -264,18 +264,30 @@ public sealed class NotificationOutboxWorker(
     private async Task<Completion> CompleteAsync(IServiceProvider services, AppDbContext db, NotificationOutboxItem item, CancellationToken cancellationToken)
     {
         var subOrder = await db.SubOrders.SingleOrDefaultAsync(s => s.Id == item.SubOrderId, cancellationToken);
-        if (subOrder is null)
-            return new Completion(null, true, "SUBORDER_NOT_FOUND");
+        Guid sellerId;
+        Guid? shopId;
+        if (subOrder is not null)
+        {
+            sellerId = subOrder.SellerId;
+            shopId = subOrder.ShopId;
+        }
+        else
+        {
+            var auctionOrder = await db.AuctionOrders.SingleOrDefaultAsync(a => a.Id == item.SubOrderId, cancellationToken);
+            if (auctionOrder is null)
+                return new Completion(null, true, "SUBORDER_NOT_FOUND");
+            sellerId = auctionOrder.SellerId;
+            shopId = null;
+        }
 
         // The shop id is the seller profile id. It is looked up once and kept on the sub-order; the seller's user id is never used in its place.
-        var shopId = subOrder.ShopId;
         if (shopId is null)
         {
             var users = services.GetRequiredService<IUserClient>();
             SellerShopResult shop;
             try
             {
-                shop = await users.GetSellerShopAsync(subOrder.SellerId, cancellationToken);
+                shop = await users.GetSellerShopAsync(sellerId, cancellationToken);
             }
             catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException || ex is JsonException)
             {
@@ -286,11 +298,14 @@ public sealed class NotificationOutboxWorker(
                 return new Completion(null, true, "SHOP_ID_UNRESOLVED");
 
             shopId = shop.ShopId;
-            subOrder.ShopId = shopId;
-            await db.SaveChangesAsync(cancellationToken);
+            if (subOrder is not null)
+            {
+                subOrder.ShopId = shopId;
+                await db.SaveChangesAsync(cancellationToken);
+            }
         }
 
-        if (item.Kind == "order-payments")
+        if (item.Kind == "order-payments" && subOrder is not null)
         {
             if (subOrder.PaidAt is null || subOrder.SellerRespondDeadlineAt is null)
                 return new Completion(null, true, "SUBORDER_NOT_PAID");
