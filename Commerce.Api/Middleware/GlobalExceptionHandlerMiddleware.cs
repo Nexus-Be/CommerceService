@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Commerce.Domain.Exceptions;
 
 public sealed class GlobalExceptionHandlerMiddleware
@@ -56,6 +57,12 @@ public sealed class GlobalExceptionHandlerMiddleware
                 "VAL_INVALID_ARGUMENT",
                 GetStatusTitle(StatusCodes.Status400BadRequest, "Invalid argument"),
                 aex.Message),
+            DbUpdateException { InnerException: PostgresException
+                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_DiscountCodes_Code" } } => (
+                StatusCodes.Status400BadRequest,
+                "DISCOUNT_CODE_ALREADY_EXISTS",
+                GetStatusTitle(StatusCodes.Status400BadRequest, "Invalid argument"),
+                "Voucher code already exists."),
             DbUpdateConcurrencyException => (
                 StatusCodes.Status409Conflict,
                 "CONCURRENCY_CONFLICT",

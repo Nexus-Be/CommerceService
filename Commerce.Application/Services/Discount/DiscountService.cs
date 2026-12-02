@@ -56,12 +56,12 @@ public sealed class DiscountService : IDiscountService
         }
 
         var normalizedCode = request.Code.Trim().ToUpperInvariant();
-        var exists = await _db.DiscountCodes.AnyAsync(
-            d => d.Code.ToUpper() == normalizedCode && !d.IsDeleted,
+        var exists = await _db.DiscountCodes.IgnoreQueryFilters().AnyAsync(
+            d => d.Code.ToUpper() == normalizedCode,
             ct);
         if (exists)
         {
-            throw new CommerceDomainException("DISCOUNT_CODE_ALREADY_EXISTS", $"Voucher code '{request.Code}' already exists.", 400);
+            throw new CommerceDomainException("DISCOUNT_CODE_ALREADY_EXISTS", "Voucher code already exists.", 400);
         }
 
         Guid? ownerSellerId;

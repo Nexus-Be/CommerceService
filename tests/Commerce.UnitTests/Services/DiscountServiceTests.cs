@@ -37,6 +37,23 @@ public class DiscountServiceTests
     }
 
     [Fact]
+    public async Task CreateDiscountAsync_ReturnsDuplicateCodeForASoftDeletedVoucher()
+    {
+        var sellerId = Guid.NewGuid();
+        var request = new CreateDiscountRequest("SHOP10K", "Shop voucher", DiscountScopeType.Shop,
+            null, DiscountType.FixedAmount, 10000m);
+        var first = await _service.CreateDiscountAsync(sellerId, false, request);
+        var voucher = await _db.DiscountCodes.FindAsync(first.Id);
+        voucher!.IsDeleted = true;
+        await _db.SaveChangesAsync();
+
+        var createAgain = () => _service.CreateDiscountAsync(sellerId, false, request with { Code = "shop10k" });
+
+        await createAgain.Should().ThrowAsync<CommerceDomainException>()
+            .Where(error => error.StatusCode == 400 && error.ErrorCode == "DISCOUNT_CODE_ALREADY_EXISTS");
+    }
+
+    [Fact]
     public async Task CreateDiscountAsync_ShouldThrowVoucherSkuAuctionNotAllowed_WhenSkuIsAuctionItem()
     {
         // Arrange

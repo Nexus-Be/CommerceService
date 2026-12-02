@@ -71,14 +71,14 @@ public sealed record CreateDiscountRequest(
 
 | HTTP Status | Error Code | Message (Sentence case) | Điều kiện kích hoạt (Trigger Condition) |
 | :---: | :--- | :--- | :--- |
-| `400 Bad Request` | `VAL_INVALID_INPUT` | `Discount code already exists.` | Mã trùng lặp |
+| `400 Bad Request` | `DISCOUNT_CODE_ALREADY_EXISTS` | `Voucher code already exists.` | Mã đã từng được tạo, kể cả voucher đã xóa mềm hoặc được tạo đồng thời. |
 
 ---
 
 ## 5. Kế hoạch Thực thi & Checklist Kiểm chứng (Pre-Code Plan & Checklist)
 
 ### 5.1 Các bước thực thi nghiệp vụ (Execution Flow Plan)
-1. **Bước 1:** Xác minh tính duy nhất của mã voucher.
+1. **Bước 1:** Xác minh tính duy nhất của mã voucher trên mọi bản ghi theo ràng buộc hiện có. Chuyển lỗi trùng khóa của PostgreSQL thành lỗi nghiệp vụ khi hai request tạo đồng thời.
 2. **Bước 2:** Tạo bản ghi Discount trong DB.
 3. **Bước 3:** Trả về DiscountDetailResponse với mã 201 Created.
 

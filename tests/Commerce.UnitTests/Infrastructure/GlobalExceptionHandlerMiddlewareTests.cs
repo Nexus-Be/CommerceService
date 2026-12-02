@@ -10,11 +10,32 @@ using Microsoft.Extensions.Logging;
 using Commerce.Api.Middleware;
 using FluentAssertions;
 using Moq;
+using Npgsql;
 using Xunit;
 
 public class GlobalExceptionHandlerMiddlewareTests
 {
     private readonly Mock<ILogger<GlobalExceptionHandlerMiddleware>> _mockLogger = new();
+
+    [Theory]
+    [InlineData("IX_DiscountCodes_Code", 400, "DISCOUNT_CODE_ALREADY_EXISTS")]
+    [InlineData("IX_Unrelated", 500, "INTERNAL_SERVER_ERROR")]
+    public async Task InvokeAsync_MapsOnlyTheVoucherCodeUniqueViolation(string constraint, int status, string code)
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        var postgres = new PostgresException("Duplicate key.", "ERROR", "ERROR",
+            PostgresErrorCodes.UniqueViolation, constraintName: constraint);
+        var middleware = new GlobalExceptionHandlerMiddleware(
+            _ => throw new DbUpdateException("Insert failed.", postgres), _mockLogger.Object);
+
+        await middleware.InvokeAsync(context);
+
+        context.Response.StatusCode.Should().Be(status);
+        context.Response.Body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(context.Response.Body);
+        response.RootElement.GetProperty("errorCode").GetString().Should().Be(code);
+    }
 
     [Fact]
     public async Task InvokeAsync_ShouldReturn409Conflict_WhenDbUpdateConcurrencyExceptionThrown()
