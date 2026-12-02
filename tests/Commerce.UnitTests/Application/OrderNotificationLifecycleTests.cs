@@ -249,7 +249,7 @@ public sealed class OrderNotificationLifecycleTests : IDisposable
         using (var doc = JsonDocument.Parse(completion.PayloadJson!))
         {
             doc.RootElement.GetProperty("orderStatus").GetString().Should().Be("Completed");
-            doc.RootElement.GetProperty("shipmentStatus").GetString().Should().Be("Delivered");
+            doc.RootElement.GetProperty("deliveryStatus").GetString().Should().Be("Delivered");
         }
 
         var settlement = _db.NotificationOutbox.Local.First(x => x.Kind == "order-settlements");
@@ -258,6 +258,48 @@ public sealed class OrderNotificationLifecycleTests : IDisposable
             doc.RootElement.GetProperty("netCreditAmount").GetDecimal().Should().Be(subOrder.SellerReceiveAmount);
             doc.RootElement.GetProperty("currency").GetString().Should().Be("VND");
         }
+    }
+
+    [Fact]
+    public void OrderCompletionNotices_EnqueueAuctionOrder_CreatesAwaitingDataAuctionOutboxItem()
+    {
+        var settings = new Settings(true);
+        var now = DateTimeOffset.UtcNow;
+        var auctionOrder = new AuctionOrder
+        {
+            Id = Guid.NewGuid(),
+            OrderNo = "AUC-TEST-001",
+            AuctionId = Guid.NewGuid(),
+            BuyerId = Guid.NewGuid(),
+            SellerId = Guid.NewGuid(),
+            ProductId = Guid.NewGuid(),
+            ProductNameSnapshot = "Vintage Camera",
+            WinningAmount = 500000m,
+            RemainingAmount = 450000m,
+            SellerReceiveAmount = 475000m,
+            PlatformFeeAmount = 25000m,
+            Status = SubOrderStatus.Completed,
+            PaymentMethod = PaymentMethod.Wallet,
+            PaymentDeadlineAt = now.AddDays(-1),
+            PaidAt = now.AddHours(-5),
+            DeliveredAt = now.AddMinutes(-30),
+            CompletedAt = now
+        };
+
+        OrderCompletionNotices.EnqueueAuctionOrder(_db, settings, auctionOrder);
+
+        _db.NotificationOutbox.Local.Should().ContainSingle();
+        var item = _db.NotificationOutbox.Local.First();
+        item.Kind.Should().Be("order-completions");
+        item.SubOrderId.Should().Be(auctionOrder.Id);
+        item.SellerUserId.Should().Be(auctionOrder.SellerId);
+        item.Status.Should().Be(NotificationOutboxStatus.AwaitingData);
+
+        using var doc = JsonDocument.Parse(item.PayloadJson!);
+        doc.RootElement.GetProperty("orderKind").GetString().Should().Be("Auction");
+        doc.RootElement.GetProperty("auctionId").GetGuid().Should().Be(auctionOrder.AuctionId);
+        doc.RootElement.GetProperty("orderStatus").GetString().Should().Be("Completed");
+        doc.RootElement.GetProperty("deliveryStatus").GetString().Should().Be("Delivered");
     }
 
     [Fact]

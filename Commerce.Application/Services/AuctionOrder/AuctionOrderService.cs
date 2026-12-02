@@ -2,6 +2,7 @@
 
 using Commerce.Application.Common.Models;
 using Commerce.Application.Services.Order;
+using Commerce.Application.Services.Order.NotificationNotices;
 using Commerce.Application.Services.Shipment;
 using System;
 using System.Collections.Generic;
@@ -27,6 +28,7 @@ public class AuctionOrderService : IAuctionOrderService
     private readonly IUserClient _userClient;
     private readonly ILogger<AuctionOrderService> _logger;
     private readonly ISettlementService? _settlementService;
+    private readonly INotificationSettings? _notificationSettings;
     private const decimal DefaultPlatformFeeRate = 0.05m; // 5%
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -42,9 +44,11 @@ public class AuctionOrderService : IAuctionOrderService
         ICatalogClient catalogClient,
         IUserClient userClient,
         ILogger<AuctionOrderService> logger,
-        ISettlementService? settlementService = null)
+        ISettlementService? settlementService = null,
+        INotificationSettings? notificationSettings = null)
     {
         _settlementService = settlementService;
+        _notificationSettings = notificationSettings;
         _dbContext = dbContext;
         _walletClient = walletClient;
         _fulfillmentClient = fulfillmentClient;
@@ -914,6 +918,8 @@ public class AuctionOrderService : IAuctionOrderService
             ActorRole = OrderActorRole.Buyer,
             Reason = "Buyer confirmed package delivery receipt."
         });
+
+        OrderCompletionNotices.EnqueueAuctionOrder(_dbContext, _notificationSettings, auctionOrder);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
