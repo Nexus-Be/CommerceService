@@ -570,8 +570,11 @@ public sealed class CartService : ICartService
             throw new CommerceDomainException("CATALOG_SKU_INACTIVE", "The requested product variant is unavailable or inactive.", 400);
         }
 
-        // Bắt buộc kiểm tra tồn kho Fulfillment trước khi đổi variant
-        var isStockAvailable = await _fulfillmentClient.CheckStockAvailabilityAsync(request.NewSkuId, currentItem.Quantity, cancellationToken);
+        var existingItem = cart.Items.FirstOrDefault(i => i.SkuId == request.NewSkuId && i.Id != cartItemId);
+        var resultingQuantity = existingItem == null
+            ? currentItem.Quantity
+            : Math.Min(99, currentItem.Quantity + existingItem.Quantity);
+        var isStockAvailable = await _fulfillmentClient.CheckStockAvailabilityAsync(request.NewSkuId, resultingQuantity, cancellationToken);
         if (!isStockAvailable)
         {
             throw new CommerceDomainException("INSUFFICIENT_STOCK", "The requested product variant does not have enough warehouse stock available.", 400);

@@ -572,6 +572,52 @@ public class CartServiceTests : IDisposable
         updatedCart.SubtotalAmount.Should().Be(240000m);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangeItemVariantAsync_ChecksCombinedStockBeforeMerging(bool combinedStockAvailable)
+    {
+        var buyerId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var sourceSku = Guid.NewGuid();
+        var destinationSku = Guid.NewGuid();
+        const decimal newPrice = 60000m;
+
+        _mockCatalogClient.Setup(c => c.GetSkuDetailsAsync(sourceSku, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CatalogProductCheckResult(sourceSku, productId, sellerId, "Shirt", 50000m, true));
+        _mockCatalogClient.Setup(c => c.GetSkuDetailsAsync(destinationSku, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CatalogProductCheckResult(destinationSku, productId, sellerId, "Shirt", newPrice, true));
+        _mockCatalogClient.Setup(c => c.ValidateVariantSwitchAsync(sourceSku, destinationSku, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CatalogVariantSwitchResult(true, productId, sellerId, destinationSku, "Shirt", newPrice, true));
+        _mockFulfillmentClient.Setup(f => f.CheckStockAvailabilityAsync(destinationSku, 5, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(combinedStockAvailable);
+
+        var service = CreateService();
+        var original = await service.AddItemAsync(buyerId, new AddCartItemRequest(sourceSku, 2));
+        var sourceItemId = original.Items.Single().Id;
+        var beforeSwitch = await service.AddItemAsync(buyerId, new AddCartItemRequest(destinationSku, 3));
+        var destinationItemId = beforeSwitch.Items.Single(i => i.SkuId == destinationSku).Id;
+
+        var change = () => service.ChangeItemVariantAsync(buyerId, sourceItemId, new ChangeCartItemVariantRequest(destinationSku));
+        if (!combinedStockAvailable)
+        {
+            await change.Should().ThrowAsync<CommerceDomainException>()
+                .Where(e => e.ErrorCode == "INSUFFICIENT_STOCK");
+            var cart = await service.GetActiveCartByBuyerIdAsync(buyerId);
+            cart.Items.Should().HaveCount(2);
+            cart.SubtotalAmount.Should().Be(beforeSwitch.SubtotalAmount);
+            return;
+        }
+
+        var updated = await change();
+        var merged = updated.Items.Should().ContainSingle().Subject;
+        merged.Id.Should().Be(destinationItemId);
+        merged.Quantity.Should().Be(5);
+        merged.UnitPriceSnapshot.Should().Be(newPrice);
+        updated.SubtotalAmount.Should().Be(5 * newPrice);
+    }
+
     [Fact]
     public async Task GetActiveCart_WhenProductInactiveInCatalog_ShouldSet_IsAvailableFalse_And_PRODUCT_INACTIVE()
     {
