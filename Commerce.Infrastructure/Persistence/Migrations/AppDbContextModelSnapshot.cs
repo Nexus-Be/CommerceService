@@ -378,6 +378,9 @@ namespace Commerce.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("SellerId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("ShopAddedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("SkuId")
                         .HasColumnType("uuid");
 

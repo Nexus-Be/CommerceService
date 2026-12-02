@@ -975,4 +975,44 @@ public class CartServiceTests : IDisposable
 
         grouped.Shops.Should().ContainSingle(s => s.SellerId == sellerId && s.ShopName == "Cua Hang Nexus");
     }
+
+    [Fact]
+    public async Task CartReads_ShouldKeepShopOrderAfterRemovingFirstProduct()
+    {
+        var buyerId = Guid.NewGuid();
+        var olderSeller = Guid.NewGuid();
+        var newerSeller = Guid.NewGuid();
+        var cart = new Cart { Id = Guid.NewGuid(), BuyerId = buyerId, Status = CartStatus.Active };
+        var first = cart.AddOrUpdateItem(Guid.NewGuid(), Guid.NewGuid(), olderSeller, "First", 1, 10000m);
+        first.AddedAt = first.ShopAddedAt!.Value.AddDays(-2);
+        first.ShopAddedAt = first.AddedAt;
+
+        var newer = cart.AddOrUpdateItem(Guid.NewGuid(), Guid.NewGuid(), newerSeller, "Newer", 1, 10000m);
+        newer.AddedAt = newer.ShopAddedAt!.Value.AddDays(-1);
+        newer.ShopAddedAt = newer.AddedAt;
+
+        cart.AddOrUpdateItem(Guid.NewGuid(), Guid.NewGuid(), olderSeller, "Latest", 1, 10000m);
+        _dbContext.Carts.Add(cart);
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+        _mockCatalogClient
+            .Setup(c => c.GetSkuBatchDetailsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, CatalogProductCheckResult>());
+        _mockFulfillmentClient
+            .Setup(f => f.BatchCheckStockAsync(It.IsAny<List<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, SkuStockCheckResult>());
+        var service = CreateService();
+
+        var before = await service.GetActiveCartByBuyerIdAsync(buyerId);
+        before.Items.Select(item => item.SellerId).Distinct().Should().Equal(newerSeller, olderSeller);
+
+        await service.RemoveItemAsync(buyerId, first.Id);
+        _dbContext.ChangeTracker.Clear();
+
+        var after = await service.GetActiveCartByBuyerIdAsync(buyerId);
+        after.Items.Select(item => item.SellerId).Should().Equal(newerSeller, olderSeller);
+        var grouped = await service.GetGroupedCartAsync(buyerId);
+        grouped.Shops.Select(shop => shop.SellerId).Should().Equal(newerSeller, olderSeller);
+    }
+
 }

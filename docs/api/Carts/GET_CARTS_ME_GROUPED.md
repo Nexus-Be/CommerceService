@@ -27,6 +27,9 @@ Không có (Phương thức không yêu cầu body payload).
 ---
 
 ## 3. Đầu ra & Hợp đồng DTO thuần (Response Contract - Pure DTO)
+
+Các phần tử trong `shops` được sắp từ mới đến cũ theo mốc shop xuất hiện trong giỏ. Mốc giữ nguyên khi xóa một phần giỏ. Xóa hết món của shop rồi thêm lại sẽ tạo mốc mới.
+
 > **LƯU Ý:** CommerceService CHỈ trả về DTO thuần hoặc `PagedData<T>`, KHÔNG bọc qua `ApiResponse<T>`. Vỏ envelope sẽ do Gateway tự động đóng gói tại biên.
 
 - **Tên C# Record:** `GroupedCartResponse`

@@ -53,6 +53,11 @@ public class Cart : BaseEntity<Guid>
             throw new CommerceDomainException("CART_ITEM_LIMIT_EXCEEDED", "Quantity for a single product cannot exceed 99.");
         }
 
+        var addedAt = DateTimeOffset.UtcNow;
+        var shopAddedAt = Items
+            .Where(item => item.SellerId == sellerId)
+            .Min(item => item.ShopAddedAt ?? (DateTimeOffset?)item.AddedAt) ?? addedAt;
+
         var newItem = new CartItem
         {
             Id = Guid.NewGuid(),
@@ -63,7 +68,8 @@ public class Cart : BaseEntity<Guid>
             ProductNameSnapshot = productName,
             Quantity = quantity,
             UnitPriceSnapshot = unitPrice,
-            AddedAt = DateTimeOffset.UtcNow
+            AddedAt = addedAt,
+            ShopAddedAt = shopAddedAt
         };
 
         Items.Add(newItem);

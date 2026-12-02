@@ -487,8 +487,7 @@ public sealed class CartService : ICartService
             }
         }
 
-        var shopGroups = cart.Items
-            .GroupBy(i => i.SellerId)
+        var shopGroups = GetOrderedShopGroups(cart.Items)
             .Select(g => new ShopCartGroupResponse(
                 SellerId: g.Key,
                 ShopName: shopNamesBySeller.TryGetValue(g.Key, out var resolvedName)
@@ -650,12 +649,19 @@ public sealed class CartService : ICartService
         return await _fulfillmentClient.BatchCheckStockAsync(skuIds, cancellationToken);
     }
 
+    private static IEnumerable<IGrouping<Guid, CartItem>> GetOrderedShopGroups(IEnumerable<CartItem> items)
+    {
+        return items.GroupBy(item => item.SellerId)
+            .OrderByDescending(group => group.Min(item => item.ShopAddedAt ?? item.AddedAt))
+            .ThenBy(group => group.Key);
+    }
+
     private static CartDto MapToDto(
         Cart cart,
         Dictionary<Guid, SkuStockCheckResult>? stockResults = null,
         IReadOnlyDictionary<Guid, CatalogProductCheckResult>? catalogResults = null)
     {
-        var items = cart.Items.Select(i =>
+        var items = GetOrderedShopGroups(cart.Items).SelectMany(group => group).Select(i =>
         {
             SkuStockCheckResult? stock = null;
             if (stockResults != null)

@@ -24,6 +24,8 @@
 * `POST /api/v1/carts/me/cleanup-checked-out`: Dọn dẹp các món đã thanh toán thành công sau checkout (`CART-13`).
 * `GET /api/v1/carts/active`: Tra cứu giỏ hàng đang hoạt động của người mua (`buyerId`) cho Admin/Staff (`CART-14`).
 
+API đọc giỏ trả các shop theo mốc xuất hiện, từ mới đến cũ. Mốc được giữ khi shop vẫn còn sản phẩm trong giỏ.
+
 ### 1.2. Đơn Hàng & Thanh Toán (`OrdersController` — `/api/v1/orders`, `/api/v1/checkouts`, `/api/v1/sub-orders`)
 * `POST /api/v1/checkouts/quote`: Tạo phiên xem trước báo giá (tính ship GHN độc lập từng Shop, áp voucher, sinh `quoteId` TTL 15 phút) (`R75` / `CHK-01`).
 * `POST /api/v1/orders`: Tạo đơn hàng chính thức từ `quoteId` (gồm Order cha và các SubOrder con theo Shop) (`R76` / `CHK-02`).

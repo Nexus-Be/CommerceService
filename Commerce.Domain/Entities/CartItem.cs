@@ -12,6 +12,7 @@ public class CartItem : BaseEntity<Guid>
     public required decimal UnitPriceSnapshot { get; set; }
     public required string ProductNameSnapshot { get; set; }
     public DateTimeOffset AddedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ShopAddedAt { get; set; }
 
     // Navigation
     public Cart? Cart { get; set; }
