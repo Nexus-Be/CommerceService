@@ -1,6 +1,7 @@
 namespace Commerce.Api.Controllers.Public;
 
 using System;
+using System.ComponentModel.DataAnnotations;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -156,6 +157,19 @@ public class AuctionOrdersController : ControllerBase
 
         var response = await _auctionOrderService.ListBuyerOrdersAsync(buyerId, page, pageSize, status, ct);
         return Ok(response);
+    }
+
+    /// <summary>Lists auction orders in the admin sub-order workspace.</summary>
+    [HttpGet("/api/v1/admin/sub-orders/auction-orders")]
+    [RequireRole("admin")]
+    public async Task<IActionResult> ListAdminOrders(
+        [FromQuery, Range(1, int.MaxValue)] int page = 1,
+        [FromQuery, Range(1, 100)] int pageSize = 20,
+        [FromQuery, StringLength(100)] string? search = null,
+        CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out _, out var authError)) return authError;
+        return Ok(await _auctionOrderService.ListAdminOrdersAsync(page, pageSize, search, ct));
     }
 
     /// <summary>US9: Tra cứu chi tiết đơn hàng đấu giá.</summary>

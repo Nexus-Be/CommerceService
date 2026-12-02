@@ -50,6 +50,7 @@ API đọc giỏ trả các shop theo mốc xuất hiện, từ mới đến cũ
 * `GET /api/v1/orders/buyer/{buyerId}`: Tra cứu danh sách đơn của buyer (dành cho Admin/Staff/tương thích ngược).
 
 ### 1.3. Đơn Hàng Đấu Giá (`AuctionOrdersController` — `/api/v1/auction-orders`)
+* `GET /api/v1/admin/sub-orders/auction-orders` liệt kê đơn đấu giá cho Admin và phân trang tại Commerce.
 * `POST /api/v1/auction-orders/settlement`: Tiếp nhận settlement từ Auction Service tạo đơn đấu giá (`US1`, Idempotency composite AuctionId + WinnerId, header `X-Internal-Service-Key`).
 * `PUT /api/v1/auction-orders/{auctionOrderId}/shipping`: Winner gửi địa chỉ giao hàng và tính phí vận chuyển GHN chốt `TotalAmount` (`US2`).
 * `POST /api/v1/auction-orders/{auctionOrderId}/pay`: Winner thanh toán đơn đấu giá qua ví Nexus (`US3`).

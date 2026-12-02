@@ -88,6 +88,9 @@ public interface IAuctionOrderService
         bool isAdminOrStaff = false,
         CancellationToken cancellationToken = default);
 
+    Task<PagedData<AdminAuctionOrderSummary>> ListAdminOrdersAsync(
+        int page, int pageSize, string? search, CancellationToken cancellationToken = default);
+
     Task<PagedAuctionOrderSummary> ListSellerOrdersAsync(
         Guid sellerId,
         int pageIndex,

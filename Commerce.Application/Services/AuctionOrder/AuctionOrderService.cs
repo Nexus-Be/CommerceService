@@ -1022,6 +1022,29 @@ public class AuctionOrderService : IAuctionOrderService
         return MapToDetailResponse(auctionOrder) with { Invoice = invoice };
     }
 
+    public async Task<PagedData<AdminAuctionOrderSummary>> ListAdminOrdersAsync(
+        int page, int pageSize, string? search, CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.AuctionOrders.AsNoTracking().Where(order => !order.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var keyword = search.Trim().ToLowerInvariant();
+            query = query.Where(order => order.OrderNo.ToLower().Contains(keyword) ||
+                order.ProductNameSnapshot.ToLower().Contains(keyword));
+        }
+
+        var count = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        var items = offset >= count ? [] : await query.OrderByDescending(order => order.CreatedAt)
+            .ThenByDescending(order => order.Id).Skip((int)offset).Take(pageSize)
+            .Select(order => new AdminAuctionOrderSummary(
+                order.Id, order.AuctionId, order.OrderNo, order.ProductNameSnapshot, order.Status.ToString(),
+                order.OrderSource.ToString(), order.WinningAmount, order.DepositAmount, order.ShippingFeeAmount,
+                order.TotalAmount, order.CreatedAt))
+            .ToListAsync(cancellationToken);
+        return new PagedData<AdminAuctionOrderSummary>(items, PaginationMetadata.Create(page, pageSize, count));
+    }
+
     public async Task<PagedAuctionOrderSummary> ListSellerOrdersAsync(
         Guid sellerId,
         int pageIndex,

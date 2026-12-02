@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using Commerce.Application.Common;
 using Commerce.Application.Common.Models;
 using Commerce.Application.Interfaces;
+using Commerce.Application.Services.Settlement;
+using Commerce.Domain.Entities;
 using Commerce.Domain.Enums;
 using Commerce.Domain.Exceptions;
 
@@ -60,8 +62,25 @@ internal sealed class OrderShippingExpensesService(ICommerceDbContext db) : IOrd
                 Fees = g.Sum(s => s.PlatformFeeAmount), Voucher = g.Sum(s => s.SystemDiscountAmount)
             }).SingleOrDefaultAsync(cancellationToken);
 
-        return new OrderShippingExpensesResponse(held?.Seller ?? 0m, held?.Shipping ?? 0m,
-            held?.Fees ?? 0m, held?.Voucher ?? 0m, points.Sum(p => p.Amount), points.Sum(p => p.CodAmount), points,
+        var heldAuctions = await db.AuctionOrders.AsNoTracking()
+            .Where(order => !order.IsDeleted && order.PaidAt != null &&
+                (order.Status == SubOrderStatus.Paid || order.Status == SubOrderStatus.Confirmed ||
+                 order.Status == SubOrderStatus.Shipping || order.Status == SubOrderStatus.Delivered ||
+                 order.Status == SubOrderStatus.Returning ||
+                 (order.Status == SubOrderStatus.Completed && order.SettlementProtocolVersion >= 2)) &&
+                !db.SettlementSnapshots.Any(snapshot => snapshot.OrderId == order.Id &&
+                    snapshot.BusinessType == SettlementService.AuctionPayout &&
+                    snapshot.Status == SettlementSnapshotStatus.Completed && !snapshot.IsDeleted))
+            .GroupBy(order => 1)
+            .Select(group => new
+            {
+                Seller = group.Sum(order => order.SellerReceiveAmount),
+                Shipping = group.Sum(order => order.ShippingFeeAmount ?? 0m),
+                Fees = group.Sum(order => order.PlatformFeeAmount),
+            }).SingleOrDefaultAsync(cancellationToken);
+
+        return new OrderShippingExpensesResponse((held?.Seller ?? 0m) + (heldAuctions?.Seller ?? 0m),
+            (held?.Shipping ?? 0m) + (heldAuctions?.Shipping ?? 0m), (held?.Fees ?? 0m) + (heldAuctions?.Fees ?? 0m), held?.Voucher ?? 0m, points.Sum(p => p.Amount), points.Sum(p => p.CodAmount), points,
             new PagedData<OrderShippingExpense>(items, PaginationMetadata.Create(page, pageSize, count)));
     }
 }

@@ -1827,6 +1827,39 @@ public class AuctionOrderServiceTests
     }
 
     [Fact]
+    public async Task AdminAuctionOrders_PageAcrossSellersAndShowReplacementOrders()
+    {
+        var auctionId = Guid.NewGuid();
+        var first = Order(Guid.NewGuid(), auctionId, SubOrderStatus.Cancelled);
+        first.OrderSource = AuctionOrderSource.Winner;
+        first.CreatedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        var second = Order(first.SellerId, auctionId, SubOrderStatus.Paid);
+        second.OrderSource = AuctionOrderSource.SecondChance;
+        second.CreatedAt = first.CreatedAt.AddMinutes(10);
+        var anotherSeller = Order(Guid.NewGuid(), Guid.NewGuid(), SubOrderStatus.Paid);
+        anotherSeller.CreatedAt = second.CreatedAt.AddMinutes(10);
+        _dbContext.AuctionOrders.AddRange(first, second, anotherSeller);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.ListAdminOrdersAsync(1, 2, null);
+        result.Pagination.TotalCount.Should().Be(3);
+        result.Items.Select(item => item.Id).Should().Equal(anotherSeller.Id, second.Id);
+        result.Items[1].OrderSource.Should().Be("SecondChance");
+
+        var search = await _service.ListAdminOrdersAsync(1, 20, first.OrderNo.ToLowerInvariant());
+        search.Items.Should().ContainSingle(item => item.Id == first.Id && item.AuctionId == auctionId);
+
+        static AuctionOrder Order(Guid sellerId, Guid auctionId, SubOrderStatus status) => new()
+        {
+            Id = Guid.NewGuid(), OrderNo = Guid.NewGuid().ToString("N"), AuctionId = auctionId,
+            BuyerId = Guid.NewGuid(), SellerId = sellerId, WinningBidId = Guid.NewGuid(), ProductId = Guid.NewGuid(),
+            ProductNameSnapshot = "Đồng hồ", WinningAmount = 100_000m, SellerReceiveAmount = 95_000m,
+            PlatformFeeAmount = 5_000m, Status = status, PaymentMethod = PaymentMethod.Wallet,
+            PaymentDeadlineAt = DateTimeOffset.UtcNow.AddHours(24)
+        };
+    }
+
+    [Fact]
     public async Task SellerAuctionOrders_PreservePaymentTimeoutAcrossWinnerReplacement()
     {
         var seller = Guid.NewGuid();

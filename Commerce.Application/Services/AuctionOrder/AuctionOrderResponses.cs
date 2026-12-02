@@ -163,3 +163,8 @@ public sealed record RetryAuctionShipmentResponse(
     string? LabelPrintUrl,
     DateTimeOffset RetriedAt
 );
+
+public sealed record AdminAuctionOrderSummary(
+    Guid Id, Guid AuctionId, string OrderNo, string ProductName, string Status,
+    string OrderSource, decimal WinningAmount, decimal DepositAmount, decimal? ShippingFeeAmount,
+    decimal? TotalAmount, DateTimeOffset CreatedAt);
